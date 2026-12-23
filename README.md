@@ -1,6 +1,6 @@
 # dev-tools-mcp
 
-[![dev-tools-mcp MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp/badges/card.svg)](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp)
+[![dev-tools-mcp MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp/badges/card.svg?v=1.1.0)](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp)
 
 [![CI](https://github.com/AtomikSage/dev-tools-mcp/actions/workflows/ci.yml/badge.svg)](https://github.com/AtomikSage/dev-tools-mcp/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
