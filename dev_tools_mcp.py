@@ -1,0 +1,832 @@
+# -*- coding: utf-8 -*-
+"""
+dev-tools-mcp — MCP server giving AI agents an instant developer toolbox.
+JSON formatting, base64/URL codecs, hashes, UUIDs, timestamps, JWT decoding,
+regex testing, diffs, color/case/base conversion, cron parsing, passwords
+and MIME lookup — via JSON-RPC 2.0 over stdio (protocol 2024-11-05).
+Single file, standard library only. No dependencies.
+
+All tools are read-only, stateless pure functions (no network, no writes).
+Only hash_file touches the filesystem (read-only, chunked).
+
+Claude Desktop config (%APPDATA%\\Claude\\claude_desktop_config.json):
+{
+  "mcpServers": {
+    "dev-tools": {
+      "command": "python",
+      "args": ["C:\\path\\to\\dev_tools_mcp.py"]
+    }
+  }
+}
+"""
+import base64
+import binascii
+import colorsys
+import difflib
+import hashlib
+import json
+import math
+import mimetypes
+import os
+import re
+import secrets
+import string
+import sys
+import urllib.parse
+import uuid
+from datetime import datetime, timezone, timedelta
+
+PROTOCOL_VERSION = "2024-11-05"
+SERVER_NAME = "dev-tools-mcp"
+SERVER_VERSION = "1.0.0"
+
+_HASH_ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
+
+
+# --------------------------------------------------------------------------- #
+#  helpers
+# --------------------------------------------------------------------------- #
+def text_result(text):
+    return {"content": [{"type": "text", "text": text}]}
+
+
+def err_result(text):
+    return {"content": [{"type": "text", "text": "Error: " + text}], "isError": True}
+
+
+def _b64url_decode(data):
+    """Decode base64url with automatic padding. Raises ValueError when invalid."""
+    data = data.strip()
+    pad = (-len(data)) % 4
+    try:
+        return base64.urlsafe_b64decode(data + "=" * pad)
+    except (binascii.Error, ValueError) as e:
+        raise ValueError(f"invalid base64url data: {e}")
+
+
+def _parse_tz(tz_str):
+    """Parse a timezone string: 'UTC' (default), 'local' or ±HH:MM."""
+    if not tz_str or tz_str.upper() == "UTC":
+        return timezone.utc, "UTC"
+    if tz_str.lower() == "local":
+        local = datetime.now().astimezone().tzinfo
+        return local, "local"
+    m = re.fullmatch(r"([+-])(\d{1,2}):?(\d{2})", tz_str.strip())
+    if m:
+        sign, hh, mm = m.group(1), int(m.group(2)), int(m.group(3))
+        if hh <= 23 and mm <= 59:
+            delta = timedelta(hours=hh, minutes=mm)
+            if sign == "-":
+                delta = -delta
+            return timezone(delta), f"UTC{sign}{hh:02d}:{mm:02d}"
+    raise ValueError(
+        f"unknown timezone '{tz_str}' - use 'UTC', 'local' or an offset like '+03:00'")
+
+
+# --------------------------------------------------------------------------- #
+#  tools implementation
+# --------------------------------------------------------------------------- #
+def tool_format_json(args):
+    text = args.get("text", "")
+    if not text.strip():
+        return err_result("'text' is required, e.g. {\"a\": 1}")
+    indent = int(args.get("indent", 2))
+    indent = max(0, min(indent, 16))
+    sort_keys = bool(args.get("sort_keys", False))
+    try:
+        obj = json.loads(text)
+    except json.JSONDecodeError as e:
+        line_start = text.rfind("\n", 0, e.pos) + 1
+        snippet = text[line_start:e.pos + 1][:60]
+        return err_result(
+            f"invalid JSON at line {e.lineno}, column {e.colno} (char {e.pos}): "
+            f"{e.msg}\n  ...{snippet}")
+    return text_result(json.dumps(obj, indent=indent, sort_keys=sort_keys,
+                                  ensure_ascii=False))
+
+
+def tool_encode_base64(args):
+    text = args.get("text", "")
+    if text == "":
+        return err_result("'text' is required")
+    return text_result(base64.b64encode(text.encode("utf-8")).decode("ascii"))
+
+
+def tool_decode_base64(args):
+    text = args.get("text", "").strip()
+    if not text:
+        return err_result("'text' is required, e.g. aGVsbG8=")
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError) as e:
+        return err_result(f"invalid base64 input: {e}")
+    try:
+        return text_result(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        return text_result(
+            f"binary data ({len(raw)} bytes, not valid UTF-8), hex preview:\n"
+            + raw[:128].hex())
+
+
+def tool_encode_url(args):
+    text = args.get("text", "")
+    if text == "":
+        return err_result("'text' is required")
+    safe = args.get("safe", "/")
+    return text_result(urllib.parse.quote(text, safe=safe))
+
+
+def tool_decode_url(args):
+    text = args.get("text", "")
+    if not text:
+        return err_result("'text' is required, e.g. hello%20world")
+    return text_result(urllib.parse.unquote(text))
+
+
+def _hash(data, algorithm):
+    h = hashlib.new(algorithm)
+    h.update(data)
+    return h.hexdigest()
+
+
+def tool_hash_text(args):
+    text = args.get("text", "")
+    if text == "":
+        return err_result("'text' is required")
+    algorithm = (args.get("algorithm") or "sha256").lower()
+    if algorithm not in _HASH_ALGORITHMS:
+        return err_result(
+            f"algorithm must be one of: {', '.join(_HASH_ALGORITHMS)}")
+    return text_result(f"{algorithm}: {_hash(text.encode('utf-8'), algorithm)}")
+
+
+def tool_hash_file(args):
+    path = args.get("path", "").strip()
+    if not path:
+        return err_result("'path' is required")
+    algorithm = (args.get("algorithm") or "sha256").lower()
+    if algorithm not in _HASH_ALGORITHMS:
+        return err_result(
+            f"algorithm must be one of: {', '.join(_HASH_ALGORITHMS)}")
+    if not os.path.isfile(path):
+        return err_result(f"file not found: {path}")
+    h = hashlib.new(algorithm)
+    size = 0
+    try:
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(65536)
+                if not chunk:
+                    break
+                h.update(chunk)
+                size += len(chunk)
+    except OSError as e:
+        return err_result(f"cannot read {path}: {e}")
+    return text_result(f"{algorithm}: {h.hexdigest()}\nfile: {path} ({size} bytes)")
+
+
+def tool_generate_uuid(args):
+    count = int(args.get("count", 1))
+    count = max(1, min(count, 50))
+    uuids = [str(uuid.uuid4()) for _ in range(count)]
+    if count == 1:
+        return text_result(uuids[0])
+    return text_result("\n".join(uuids))
+
+
+def tool_convert_timestamp(args):
+    ts = args.get("timestamp")
+    dt_str = (args.get("datetime_string") or "").strip()
+    try:
+        tz, tz_name = _parse_tz(args.get("timezone"))
+    except ValueError as e:
+        return err_result(str(e))
+    if ts is None and not dt_str:
+        return err_result("provide either 'timestamp' (unix seconds) or "
+                          "'datetime_string' (ISO 8601)")
+    if ts is not None and dt_str:
+        return err_result("provide only one of 'timestamp' / 'datetime_string'")
+    if ts is not None:
+        try:
+            ts = int(ts)
+            dt = datetime.fromtimestamp(ts, tz=timezone.utc)
+        except (ValueError, OverflowError, OSError) as e:
+            return err_result(f"invalid unix timestamp: {e}")
+    else:
+        src = dt_str.replace("Z", "+00:00")
+        try:
+            dt = datetime.fromisoformat(src)
+        except ValueError as e:
+            return err_result(
+                f"cannot parse ISO 8601 datetime '{dt_str}': {e}")
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=tz)
+        ts = int(dt.timestamp())
+    dt_utc = datetime.fromtimestamp(ts, tz=timezone.utc)
+    dt_tz = datetime.fromtimestamp(ts, tz=tz)
+    lines = [f"Unix timestamp: {ts}",
+             f"UTC:            {dt_utc:%Y-%m-%d %H:%M:%S} UTC ({dt_utc:%A})"]
+    if tz_name != "UTC":
+        lines.append(f"{tz_name}:".ljust(16) +
+                     f" {dt_tz:%Y-%m-%d %H:%M:%S %Z} ({dt_tz:%A})")
+    lines.append(f"ISO 8601:       {dt_tz.isoformat()}")
+    lines.append(f"Day of week:    {dt_tz:%A}")
+    return text_result("\n".join(lines))
+
+
+def tool_decode_jwt(args):
+    token = args.get("token", "").strip()
+    if not token:
+        return err_result("'token' is required")
+    parts = token.split(".")
+    if len(parts) != 3:
+        return err_result(
+            f"a JWT must have 3 dot-separated parts, got {len(parts)}")
+    try:
+        header = json.loads(_b64url_decode(parts[0]))
+        payload = json.loads(_b64url_decode(parts[1]))
+    except ValueError as e:
+        return err_result(f"cannot decode token: {e}")
+    lines = ["Header:",
+             json.dumps(header, indent=2, ensure_ascii=False),
+             "Payload:",
+             json.dumps(payload, indent=2, ensure_ascii=False)]
+    now = datetime.now(tz=timezone.utc)
+    claim_lines = []
+    for claim, label in (("exp", "expires"), ("iat", "issued at"),
+                         ("nbf", "not before")):
+        val = payload.get(claim)
+        if isinstance(val, (int, float)):
+            d = datetime.fromtimestamp(val, tz=timezone.utc)
+            extra = ""
+            if claim == "exp":
+                left = d - now
+                if left.total_seconds() < 0:
+                    extra = "  [EXPIRED]"
+                else:
+                    days = left.days
+                    extra = f"  [valid, {days}d left]" if days else "  [valid]"
+            claim_lines.append(f"  {claim} ({label}): {val} = "
+                               f"{d:%Y-%m-%d %H:%M:%S} UTC ({d:%A}){extra}")
+    if claim_lines:
+        lines.append("Time claims:")
+        lines.extend(claim_lines)
+    lines.append("Note: the signature is NOT verified - this only decodes the "
+                 "token contents.")
+    return text_result("\n".join(lines))
+
+
+_FLAG_MAP = {"i": re.IGNORECASE, "m": re.MULTILINE, "s": re.DOTALL, "x": re.VERBOSE}
+
+
+def tool_test_regex(args):
+    pattern = args.get("pattern", "")
+    test_string = args.get("test_string", "")
+    if not pattern:
+        return err_result("'pattern' is required")
+    flags_raw = args.get("flags", "")
+    if isinstance(flags_raw, list):
+        flags_raw = "".join(str(f) for f in flags_raw)
+    flags = 0
+    for ch in str(flags_raw).lower():
+        if ch not in _FLAG_MAP:
+            return err_result(
+                f"unknown flag '{ch}' - supported: i (ignore case), "
+                f"m (multiline), s (dotall), x (verbose)")
+        flags |= _FLAG_MAP[ch]
+    try:
+        rx = re.compile(pattern, flags)
+    except re.error as e:
+        return err_result(f"regex compilation failed: {e}")
+    matches = list(rx.finditer(test_string))
+    if not matches:
+        return text_result(f"pattern /{pattern}/: no matches in "
+                           f"{len(test_string)} chars of input")
+    lines = [f"pattern /{pattern}/: {len(matches)} match(es)"]
+    for i, m in enumerate(matches, 1):
+        lines.append(f"  #{i}: {m.group(0)!r} at {m.start()}-{m.end()}")
+        for gi, g in enumerate(m.groups(), 1):
+            if g is not None:
+                lines.append(f"      group {gi}: {g!r}")
+        for name, idx in rx.groupindex.items():
+            g = m.group(idx)
+            if g is not None:
+                lines.append(f"      group '{name}': {g!r}")
+    return text_result("\n".join(lines))
+
+
+def tool_diff_text(args):
+    text_a = args.get("text_a", "")
+    text_b = args.get("text_b", "")
+    name_a = args.get("name_a") or "a"
+    name_b = args.get("name_b") or "b"
+    context = int(args.get("context_lines", 3))
+    context = max(0, min(context, 100))
+    diff = difflib.unified_diff(text_a.splitlines(), text_b.splitlines(),
+                                fromfile=name_a, tofile=name_b,
+                                n=context, lineterm="")
+    out = "\n".join(diff)
+    if not out:
+        return text_result("inputs are identical - no differences")
+    return text_result(out)
+
+
+def _parse_color(color):
+    """Parse '#ff8800' / '#f80' / 'rgb(255,136,0)' / 'hsl(32,100%,50%)'.
+    Returns (r, g, b) ints 0-255. Raises ValueError."""
+    c = color.strip().lower()
+    m = re.fullmatch(r"#?([0-9a-f]{6})", c)
+    if m:
+        h = m.group(1)
+        return int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+    m = re.fullmatch(r"#?([0-9a-f]{3})", c)
+    if m:
+        h = m.group(1)
+        return (int(h[0] * 2, 16), int(h[1] * 2, 16), int(h[2] * 2, 16))
+    m = re.fullmatch(r"rgb\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})\s*\)", c)
+    if m:
+        r, g, b = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if max(r, g, b) <= 255:
+            return r, g, b
+        raise ValueError(f"rgb values must be 0-255, got {r},{g},{b}")
+    m = re.fullmatch(
+        r"hsl\(\s*(\d{1,3})\s*,\s*(\d{1,3})%?\s*,\s*(\d{1,3})%?\s*\)", c)
+    if m:
+        h, s, l = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        if h > 360 or s > 100 or l > 100:
+            raise ValueError("hsl ranges: h 0-360, s 0-100%, l 0-100%")
+        r, g, b = colorsys.hls_to_rgb(h / 360.0, l / 100.0, s / 100.0)
+        return round(r * 255), round(g * 255), round(b * 255)
+    raise ValueError(
+        f"unrecognized color '{color}' - use #ff8800, rgb(255,136,0) "
+        f"or hsl(32,100%,50%)")
+
+
+def tool_convert_color(args):
+    color = args.get("color", "").strip()
+    if not color:
+        return err_result("'color' is required, e.g. #ff8800")
+    try:
+        r, g, b = _parse_color(color)
+    except ValueError as e:
+        return err_result(str(e))
+    h, l, s = colorsys.rgb_to_hls(r / 255.0, g / 255.0, b / 255.0)
+    lines = [f"hex:  #{r:02x}{g:02x}{b:02x}",
+             f"rgb:  rgb({r}, {g}, {b})",
+             f"hsl:  hsl({round(h * 360)}, {round(s * 100)}%, {round(l * 100)}%)"]
+    return text_result("\n".join(lines))
+
+
+# --------------------------------------------------------------------------- #
+#  cron parsing
+# --------------------------------------------------------------------------- #
+_MONTH_NAMES = ["january", "february", "march", "april", "may", "june",
+                "july", "august", "september", "october", "november", "december"]
+_DOW_NAMES = ["sunday", "monday", "tuesday", "wednesday",
+              "thursday", "friday", "saturday"]
+
+
+def _cron_value(tok, lo, hi, names):
+    """Parse one cron token (number or name) into an int within lo..hi."""
+    low = tok.lower()
+    if names and low[:3] in names:
+        return names.index(low[:3]) + lo
+    if not re.fullmatch(r"\d+", tok):
+        raise ValueError(f"'{tok}' is not a number or known name")
+    val = int(tok)
+    if val < lo or val > hi:
+        raise ValueError(f"'{tok}' out of range {lo}-{hi}")
+    return val
+
+
+def _expand_cron_field(field, lo, hi, names=None):
+    """Expand one cron field into (sorted list of ints, raw_step_or_None).
+    Raises ValueError on invalid input. Day-of-week 7 is mapped to 0."""
+    values = set()
+    step_raw = None
+    for part in field.split(","):
+        part = part.strip()
+        if not part:
+            raise ValueError("empty list element")
+        base, step = part, None
+        if "/" in part:
+            base, _, step_s = part.partition("/")
+            if not re.fullmatch(r"\d+", step_s):
+                raise ValueError(f"invalid step '/{step_s}'")
+            step = int(step_s)
+            if step < 1:
+                raise ValueError("step must be >= 1")
+            step_raw = step_raw or step
+        if base == "*" or base == "":
+            start, end = lo, hi
+        elif "-" in base:
+            a, _, b = base.partition("-")
+            start = _cron_value(a, lo, hi, names)
+            end = _cron_value(b, lo, hi, names)
+            if end < start:
+                raise ValueError(f"range '{base}' has end before start")
+        else:
+            start = _cron_value(base, lo, hi, names)
+            end = hi if step is not None else start
+        values.update(range(start, end + 1, step or 1))
+    if lo == 0 and hi == 7 and 7 in values:  # day-of-week: 7 -> sunday
+        values.discard(7)
+        values.add(0)
+    return sorted(values), step_raw
+
+
+def _join_nums(vals, names=None, lo=0):
+    if names:
+        out = [names[v - lo].capitalize() for v in vals]
+    else:
+        out = [str(v) for v in vals]
+    return ", ".join(out)
+
+
+def _describe_cron_field(vals, step, lo, hi, unit, names=None):
+    """Human description of one expanded cron field."""
+    full = list(range(lo, hi + 1))
+    if vals == full:
+        return f"every {unit}"
+    if step and vals == list(range(lo, hi + 1, step)):
+        return f"every {step} {unit}s"
+    if len(vals) > 1 and vals == list(range(vals[0], vals[-1] + 1)):
+        if names:
+            return f"{_join_nums([vals[0]], names, lo)}-" \
+                   f"{_join_nums([vals[-1]], names, lo)}"
+        return f"{vals[0]}-{vals[-1]}"
+    return _join_nums(vals, names, lo)
+
+
+def tool_parse_cron(args):
+    expr = args.get("expression", "").strip()
+    if not expr:
+        return err_result("'expression' is required, e.g. */15 9-18 * * 1-5")
+    fields = expr.split()
+    if len(fields) != 5:
+        return err_result(
+            f"a cron expression needs exactly 5 fields (minute hour "
+            f"day-of-month month day-of-week), got {len(fields)}")
+    specs = [("minute", 0, 59, None, None),
+             ("hour", 0, 23, None, None),
+             ("day of month", 1, 31, None, None),
+             ("month", 1, 12, [m[:3] for m in _MONTH_NAMES], _MONTH_NAMES),
+             ("day of week", 0, 7, [d[:3] for d in _DOW_NAMES], _DOW_NAMES)]
+    parsed = []
+    for (label, lo, hi, names, disp), field in zip(specs, fields):
+        try:
+            vals, step = _expand_cron_field(field, lo, hi, names)
+        except ValueError as e:
+            return err_result(f"field '{label}' ({field}): {e}")
+        parsed.append((label, vals, step, lo, hi, disp))
+    lines = [f"cron: {expr}", ""]
+    descs = {}
+    for label, vals, step, lo, hi, disp in parsed:
+        desc = _describe_cron_field(vals, step, lo, hi, label, disp)
+        descs[label] = desc
+        lines.append(f"  {label:<13} {desc}")
+    summary = (f"Runs: at {descs['minute']} past {descs['hour']}, "
+               f"{descs['day of month']} of {descs['month']}, "
+               f"on {descs['day of week']}")
+    summary = re.sub(r"every day of month of every month, ", "", summary)
+    lines += ["", summary]
+    return text_result("\n".join(lines))
+
+
+def tool_generate_password(args):
+    length = int(args.get("length", 16))
+    if length < 4 or length > 128:
+        return err_result("length must be between 4 and 128")
+    use_upper = bool(args.get("use_upper", True))
+    use_digits = bool(args.get("use_digits", True))
+    use_symbols = bool(args.get("use_symbols", True))
+    alphabet = string.ascii_lowercase
+    if use_upper:
+        alphabet += string.ascii_uppercase
+    if use_digits:
+        alphabet += string.digits
+    if use_symbols:
+        alphabet += "!@#$%^&*()-_=+[]{};:,.<>?/"
+    password = "".join(secrets.choice(alphabet) for _ in range(length))
+    entropy = length * math.log2(len(alphabet))
+    lines = [password,
+             f"length {length}, alphabet {len(alphabet)} chars, "
+             f"~{entropy:.0f} bits of entropy"]
+    return text_result("\n".join(lines))
+
+
+def tool_convert_base(args):
+    value = str(args.get("value", "")).strip()
+    if not value:
+        return err_result("'value' is required, e.g. 255 or 0xFF")
+    from_base = int(args.get("from_base", 10))
+    to_base = int(args.get("to_base", 16))
+    for b in (from_base, to_base):
+        if b not in (2, 8, 10, 16):
+            return err_result("bases must be 2, 8, 10 or 16")
+    try:
+        n = int(value, from_base)
+    except ValueError:
+        return err_result(f"'{value}' is not a valid base-{from_base} number")
+    if to_base == 2:
+        out = bin(n)
+    elif to_base == 8:
+        out = oct(n)
+    elif to_base == 10:
+        out = str(n)
+    else:
+        out = hex(n)
+    return text_result(f"{value} (base {from_base}) = {out} (base {to_base})")
+
+
+_CASE_TARGETS = ("camelCase", "PascalCase", "snake_case", "kebab-case",
+                 "SCREAMING_SNAKE")
+
+
+def _split_words(text):
+    # split on separators, then on camelCase boundaries
+    chunks = re.split(r"[\s_\-]+", text.strip())
+    words = []
+    for chunk in chunks:
+        if not chunk:
+            continue
+        parts = re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+", chunk)
+        words.extend(p.lower() for p in parts if p)
+    return words
+
+
+def tool_convert_case(args):
+    text = args.get("text", "")
+    if not text.strip():
+        return err_result("'text' is required, e.g. 'hello world example'")
+    to = args.get("to", "")
+    if to not in _CASE_TARGETS:
+        return err_result(f"'to' must be one of: {', '.join(_CASE_TARGETS)}")
+    words = _split_words(text)
+    if not words:
+        return err_result("no words found in 'text'")
+    if to == "camelCase":
+        out = words[0] + "".join(w.capitalize() for w in words[1:])
+    elif to == "PascalCase":
+        out = "".join(w.capitalize() for w in words)
+    elif to == "snake_case":
+        out = "_".join(words)
+    elif to == "kebab-case":
+        out = "-".join(words)
+    else:  # SCREAMING_SNAKE
+        out = "_".join(w.upper() for w in words)
+    return text_result(out)
+
+
+def tool_lookup_mime(args):
+    ext = (args.get("extension") or "").strip()
+    mime = (args.get("mime_type") or "").strip()
+    if not ext and not mime:
+        return err_result("provide either 'extension' (e.g. .pdf) or "
+                          "'mime_type' (e.g. application/pdf)")
+    if ext and mime:
+        return err_result("provide only one of 'extension' / 'mime_type'")
+    if ext:
+        if not ext.startswith("."):
+            ext = "." + ext
+        mimetypes.init()
+        guessed, encoding = mimetypes.guess_type("file" + ext)
+        if guessed is None:
+            return text_result(f"{ext}: no known MIME type")
+        out = f"{ext} -> {guessed}"
+        if encoding:
+            out += f" (encoding: {encoding})"
+        return text_result(out)
+    mimetypes.init()
+    primary = mimetypes.guess_extension(mime)
+    all_exts = mimetypes.guess_all_extensions(mime)
+    if not all_exts:
+        return text_result(f"{mime}: no known file extensions")
+    lines = [f"{mime} -> {primary}"]
+    others = [e for e in all_exts if e != primary]
+    if others:
+        lines.append("also: " + ", ".join(others))
+    return text_result("\n".join(lines))
+
+
+# --------------------------------------------------------------------------- #
+#  tools schema
+# --------------------------------------------------------------------------- #
+TOOLS = [
+    {"name": "format_json", "description": "Validate and pretty-print a JSON string with configurable indent (default 2) and optional alphabetical key sorting. Use when a minified API response or config blob needs to be readable, or to check whether a string is valid JSON at all. Output: the formatted JSON; invalid input returns the exact line, column, character offset and a snippet of the error instead of failing silently. For querying values inside JSON, format first and read the result - there is no JSONPath tool here.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "JSON text to validate/format"},
+         "indent": {"type": "number", "description": "spaces per level (default 2, 0-16)"},
+         "sort_keys": {"type": "boolean", "description": "sort object keys alphabetically (default false)"}},
+         "required": ["text"]}},
+    {"name": "encode_base64", "description": "Encode a UTF-8 string to standard base64. Use when embedding small text payloads into headers, data URIs or configs. Output: the base64 string. To reverse, use decode_base64; for URL-safe base64url inside JWTs, use decode_jwt.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "plain text to encode"}},
+         "required": ["text"]}},
+    {"name": "decode_base64", "description": "Decode standard base64 back to text, with strict validation. Use to inspect encoded config values, headers or data blobs. Output: decoded UTF-8 text; binary (non-UTF-8) payloads return a size note plus hex preview. Invalid base64 returns a clear error naming the problem. To encode instead, use encode_base64.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "base64 string to decode, e.g. aGVsbG8="}},
+         "required": ["text"]}},
+    {"name": "encode_url", "description": "Percent-encode a string for safe use inside a URL (query values, path segments) using UTF-8. The 'safe' parameter lists characters left unescaped (default '/'). Use when building URLs programmatically; to reverse, use decode_url. Output: the encoded string.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "text to percent-encode"},
+         "safe": {"type": "string", "description": "characters to leave unescaped (default '/')"}},
+         "required": ["text"]}},
+    {"name": "decode_url", "description": "Decode a percent-encoded URL string (%20, %2F, ...) back to plain UTF-8 text. Use when reading copied URLs, query strings or logs. Output: decoded text. To encode instead, use encode_url.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "percent-encoded string, e.g. hello%20world"}},
+         "required": ["text"]}},
+    {"name": "hash_text", "description": "Compute a cryptographic hash (md5, sha1, sha256 or sha512; default sha256) of a text string and return the hex digest. Use for checksums, cache keys or quick fingerprints of strings. To hash a file on disk, use hash_file. Note: md5/sha1 are legacy - fine for checksums, not for security. Output: 'algorithm: hexdigest'.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "text to hash"},
+         "algorithm": {"type": "string", "enum": list(_HASH_ALGORITHMS), "description": "hash algorithm (default sha256)"}},
+         "required": ["text"]}},
+    {"name": "hash_file", "description": "Compute a hash (md5, sha1, sha256 or sha512; default sha256) of a file on disk, read in 64 KB chunks so even large files are cheap. Use to verify downloads, detect changes or compare two copies of a file. Output: hex digest plus file path and size; a missing or unreadable file returns a clear error. This is the only tool that touches the filesystem, and it is strictly read-only. For strings, use hash_text.",
+     "inputSchema": {"type": "object", "properties": {
+         "path": {"type": "string", "description": "absolute or relative file path"},
+         "algorithm": {"type": "string", "enum": list(_HASH_ALGORITHMS), "description": "hash algorithm (default sha256)"}},
+         "required": ["path"]}},
+    {"name": "generate_uuid", "description": "Generate random version-4 UUIDs (e.g. 3f2b...-...-4...). 'count' requests 1-50 at once (default 1). Use for IDs in code, test fixtures or database rows. Output: one UUID per line. UUIDs are random, not sequential - not sortable by time.",
+     "inputSchema": {"type": "object", "properties": {
+         "count": {"type": "number", "description": "how many UUIDs (default 1, max 50)"}}}},
+    {"name": "convert_timestamp", "description": "Convert between unix timestamps and human-readable dates in both directions: pass 'timestamp' (unix seconds) OR 'datetime_string' (ISO 8601 like 2026-12-23T15:30:00) - exactly one is required. 'timezone' (default UTC, accepts 'local' or an offset like +03:00) controls the display zone and the zone assumed for naive datetime strings. Output: unix timestamp, UTC time, the time in the requested zone, ISO 8601 form and the day of week. Invalid input returns a precise parse error.",
+     "inputSchema": {"type": "object", "properties": {
+         "timestamp": {"type": "number", "description": "unix seconds since epoch (optional)"},
+         "datetime_string": {"type": "string", "description": "ISO 8601 datetime, e.g. 2026-12-23T15:30:00 (optional)"},
+         "timezone": {"type": "string", "description": "display zone: 'UTC' (default), 'local' or offset like +03:00"}}}},
+    {"name": "decode_jwt", "description": "Decode a JSON Web Token WITHOUT verifying its signature: splits the three dot-separated parts and pretty-prints the header and payload JSON, then highlights the exp/iat/nbf time claims as readable UTC dates with a clear EXPIRED flag when exp is in the past. Use to debug auth issues or inspect what a token claims; never use this to trust a token - signature verification requires the issuer's key and is intentionally out of scope. Malformed tokens (wrong part count, bad base64url) return a clear error.",
+     "inputSchema": {"type": "object", "properties": {
+         "token": {"type": "string", "description": "the JWT, three base64url parts joined by dots"}},
+         "required": ["token"]}},
+    {"name": "test_regex", "description": "Test a Python-flavoured regular expression against a string and list every match with its text, start-end position, numbered capture groups and named groups. 'flags' accepts any combination of i (ignore case), m (multiline ^$), s (dot matches newline), x (verbose pattern). Use to debug patterns before pasting them into code. Output: numbered match list, or a 'no matches' note; an invalid pattern returns the exact compilation error.",
+     "inputSchema": {"type": "object", "properties": {
+         "pattern": {"type": "string", "description": "regex pattern, e.g. (\\w+)@(\\w+\\.com)"},
+         "test_string": {"type": "string", "description": "text to search in"},
+         "flags": {"type": "string", "description": "any of i, m, s, x combined, e.g. 'im' (default none)"}},
+         "required": ["pattern", "test_string"]}},
+    {"name": "diff_text", "description": "Produce a unified diff between two texts (git-style @@ hunks with +/-/context lines). 'context_lines' sets unchanged lines around each change (default 3); 'name_a'/'name_b' label the two sides in the diff header (default a/b). Use to compare config versions, log snippets or two drafts. Output: the unified diff, or an 'identical' note when there are no differences.",
+     "inputSchema": {"type": "object", "properties": {
+         "text_a": {"type": "string", "description": "original text"},
+         "text_b": {"type": "string", "description": "changed text"},
+         "context_lines": {"type": "number", "description": "unchanged context lines per hunk (default 3)"},
+         "name_a": {"type": "string", "description": "label for the original side (default 'a')"},
+         "name_b": {"type": "string", "description": "label for the changed side (default 'b')"}},
+         "required": ["text_a", "text_b"]}},
+    {"name": "convert_color", "description": "Convert a color between hex, RGB and HSL in any direction: input accepts #ff8800 (or #f80), rgb(255,136,0) or hsl(32,100%,50%); output is always all three formats. Use when moving colors between CSS, design tools and terminal output. Invalid formats or out-of-range values return a clear error with the accepted forms.",
+     "inputSchema": {"type": "object", "properties": {
+         "color": {"type": "string", "description": "color as #ff8800 / #f80 / rgb(255,136,0) / hsl(32,100%,50%)"}},
+         "required": ["color"]}},
+    {"name": "parse_cron", "description": "Explain a standard 5-field cron expression (minute hour day-of-month month day-of-week) in plain language. Supports *, lists (1,15), ranges (9-18), steps (*/15), month/day names (jan, mon) and day-of-week 0-7. Use to verify what a crontab line actually does before deploying it. Output: per-field breakdown plus a one-line summary; invalid fields return an error naming the field and the problem.",
+     "inputSchema": {"type": "object", "properties": {
+         "expression": {"type": "string", "description": "5-field cron expression, e.g. */15 9-18 * * 1-5"}},
+         "required": ["expression"]}},
+    {"name": "generate_password", "description": "Generate a cryptographically secure random password using the OS CSPRNG (Python secrets module). 'length' is 4-128 (default 16); 'use_upper', 'use_digits' and 'use_symbols' (all default true) shape the alphabet, lowercase letters are always included. Output: the password plus its length, alphabet size and estimated entropy in bits. Use for new accounts, API secrets placeholders or test credentials.",
+     "inputSchema": {"type": "object", "properties": {
+         "length": {"type": "number", "description": "password length 4-128 (default 16)"},
+         "use_upper": {"type": "boolean", "description": "include A-Z (default true)"},
+         "use_digits": {"type": "boolean", "description": "include 0-9 (default true)"},
+         "use_symbols": {"type": "boolean", "description": "include !@#$%^&*()-_=+[]{};:,.<>?/ (default true)"}}}},
+    {"name": "convert_base", "description": "Convert an integer between binary, octal, decimal and hexadecimal. 'value' is the number as a string (prefixes like 0x/0b/0o are accepted), 'from_base' and 'to_base' are 2, 8, 10 or 16 (defaults 10 and 16). Use for bit masks, permission values (chmod 755) and address math. Output: the converted number with the matching 0b/0o/0x prefix; a value that doesn't fit 'from_base' returns a clear error.",
+     "inputSchema": {"type": "object", "properties": {
+         "value": {"type": "string", "description": "number to convert, e.g. 255 or 0xFF"},
+         "from_base": {"type": "number", "description": "source base 2/8/10/16 (default 10)"},
+         "to_base": {"type": "number", "description": "target base 2/8/10/16 (default 16)"}},
+         "required": ["value"]}},
+    {"name": "convert_case", "description": "Convert text between programming naming styles: camelCase, PascalCase, snake_case, kebab-case or SCREAMING_SNAKE ('to' parameter). Input words are detected automatically across spaces, underscores, hyphens and existing camelCase. Use when renaming identifiers across languages or matching a codebase convention. Output: the converted string; an unknown 'to' value lists the valid options.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "text to convert, e.g. 'hello world example'"},
+         "to": {"type": "string", "enum": list(_CASE_TARGETS), "description": "target naming style"}},
+         "required": ["text", "to"]}},
+    {"name": "lookup_mime", "description": "Look up the MIME type for a file extension, or the file extensions for a MIME type, using the system mimetypes database. Pass exactly one of 'extension' (e.g. .pdf -> application/pdf) or 'mime_type' (e.g. application/pdf -> .pdf, plus alternatives like .pdf). Use when setting Content-Type headers or validating uploads. Unknown entries return a 'no known' note instead of an error.",
+     "inputSchema": {"type": "object", "properties": {
+         "extension": {"type": "string", "description": "file extension, with or without dot (optional)"},
+         "mime_type": {"type": "string", "description": "MIME type, e.g. application/pdf (optional)"}}}},
+]
+
+# MCP annotations: помогают клиенту понять безопасность инструментов
+_ANNOTATIONS = {
+    "format_json": {"readOnlyHint": True, "destructiveHint": False},
+    "encode_base64": {"readOnlyHint": True, "destructiveHint": False},
+    "decode_base64": {"readOnlyHint": True, "destructiveHint": False},
+    "encode_url": {"readOnlyHint": True, "destructiveHint": False},
+    "decode_url": {"readOnlyHint": True, "destructiveHint": False},
+    "hash_text": {"readOnlyHint": True, "destructiveHint": False},
+    "hash_file": {"readOnlyHint": True, "destructiveHint": False},
+    "generate_uuid": {"readOnlyHint": True, "destructiveHint": False},
+    "convert_timestamp": {"readOnlyHint": True, "destructiveHint": False},
+    "decode_jwt": {"readOnlyHint": True, "destructiveHint": False},
+    "test_regex": {"readOnlyHint": True, "destructiveHint": False},
+    "diff_text": {"readOnlyHint": True, "destructiveHint": False},
+    "convert_color": {"readOnlyHint": True, "destructiveHint": False},
+    "parse_cron": {"readOnlyHint": True, "destructiveHint": False},
+    "generate_password": {"readOnlyHint": True, "destructiveHint": False},
+    "convert_base": {"readOnlyHint": True, "destructiveHint": False},
+    "convert_case": {"readOnlyHint": True, "destructiveHint": False},
+    "lookup_mime": {"readOnlyHint": True, "destructiveHint": False},
+}
+
+for _tool in TOOLS:
+    _tool["annotations"] = _ANNOTATIONS.get(
+        _tool["name"], {"readOnlyHint": True, "destructiveHint": False})
+
+HANDLERS = {
+    "format_json": tool_format_json,
+    "encode_base64": tool_encode_base64,
+    "decode_base64": tool_decode_base64,
+    "encode_url": tool_encode_url,
+    "decode_url": tool_decode_url,
+    "hash_text": tool_hash_text,
+    "hash_file": tool_hash_file,
+    "generate_uuid": tool_generate_uuid,
+    "convert_timestamp": tool_convert_timestamp,
+    "decode_jwt": tool_decode_jwt,
+    "test_regex": tool_test_regex,
+    "diff_text": tool_diff_text,
+    "convert_color": tool_convert_color,
+    "parse_cron": tool_parse_cron,
+    "generate_password": tool_generate_password,
+    "convert_base": tool_convert_base,
+    "convert_case": tool_convert_case,
+    "lookup_mime": tool_lookup_mime,
+}
+
+
+# --------------------------------------------------------------------------- #
+#  JSON-RPC plumbing
+# --------------------------------------------------------------------------- #
+def send(obj):
+    sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    sys.stdout.flush()
+
+
+def handle(msg):
+    method = msg.get("method", "")
+    mid = msg.get("id")
+
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": PROTOCOL_VERSION,
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION}}})
+    elif method == "notifications/initialized":
+        pass
+    elif method == "ping":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "tools/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"tools": TOOLS}})
+    elif method == "tools/call":
+        params = msg.get("params", {})
+        name = params.get("name", "")
+        args = params.get("arguments", {}) or {}
+        handler = HANDLERS.get(name)
+        if not handler:
+            send({"jsonrpc": "2.0", "id": mid,
+                  "result": err_result("Unknown tool: " + name)})
+            return
+        try:
+            send({"jsonrpc": "2.0", "id": mid, "result": handler(args)})
+        except Exception as exc:
+            send({"jsonrpc": "2.0", "id": mid, "result": err_result(str(exc)[:500])})
+    else:
+        if mid is not None:
+            send({"jsonrpc": "2.0", "id": mid,
+                  "error": {"code": -32601, "message": "Method not found: " + method}})
+
+
+def main():
+    if sys.stdin.isatty():
+        print(f"{SERVER_NAME} {SERVER_VERSION}")
+        print("This is an MCP server: it works through an AI client (Claude Desktop,")
+        print("Cursor, etc.), not standalone. Add it to your client config -")
+        print("example from README.md:")
+        print()
+        print('  "mcpServers": {')
+        print('    "dev-tools": {')
+        print('      "command": "python",')
+        print(f'      "args": ["{os.path.abspath(__file__)}"]')
+        print("    }")
+        print("  }")
+        print()
+        input("Press Enter to exit...")
+        return
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+    sys.stdout.reconfigure(encoding="utf-8")
+    sys.stderr.write(f"{SERVER_NAME} {SERVER_VERSION} running (stdio)\n")
+    sys.stderr.flush()
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            continue
+        try:
+            handle(msg)
+        except Exception as exc:
+            sys.stderr.write(f"handle error: {exc}\n")
+            sys.stderr.flush()
+
+
+if __name__ == "__main__":
+    main()

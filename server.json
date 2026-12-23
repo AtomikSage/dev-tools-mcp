@@ -1,0 +1,20 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.AtomikSage/dev-tools-mcp",
+  "title": "dev-tools-mcp",
+  "description": "Developer toolbox: JSON, base64, URL, hashes, UUID, JWT, regex, diff, color, cron.",
+  "version": "1.0.0",
+  "repository": {
+    "url": "https://github.com/AtomikSage/dev-tools-mcp",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/atomiksage/dev-tools-mcp:1.0.0",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
