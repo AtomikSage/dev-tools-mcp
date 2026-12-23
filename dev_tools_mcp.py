@@ -38,7 +38,7 @@ from datetime import datetime, timezone, timedelta
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "dev-tools-mcp"
-SERVER_VERSION = "1.0.0"
+SERVER_VERSION = "1.1.0"
 
 _HASH_ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
 
@@ -613,58 +613,58 @@ def tool_lookup_mime(args):
 #  tools schema
 # --------------------------------------------------------------------------- #
 TOOLS = [
-    {"name": "format_json", "description": "Validate and pretty-print a JSON string with configurable indent (default 2) and optional alphabetical key sorting. Use when a minified API response or config blob needs to be readable, or to check whether a string is valid JSON at all. Output: the formatted JSON; invalid input returns the exact line, column, character offset and a snippet of the error instead of failing silently. For querying values inside JSON, format first and read the result - there is no JSONPath tool here.",
+    {"name": "format_json", "description": "Validate and pretty-print a JSON string with configurable indent (default 2, clamped to 0-16) and optional alphabetical key sorting. Use when a minified API response or config blob needs to be readable, or to check whether a string is valid JSON at all. Do NOT use for extracting values from JSON (there is no JSONPath query tool here - format first, then read), nor for validating YAML, XML or other non-JSON formats. Returns: the pretty-printed JSON text; on invalid input an error with the exact line, column, character offset and a snippet of the offending text.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "JSON text to validate/format"},
          "indent": {"type": "number", "description": "spaces per level (default 2, 0-16)"},
          "sort_keys": {"type": "boolean", "description": "sort object keys alphabetically (default false)"}},
          "required": ["text"]}},
-    {"name": "encode_base64", "description": "Encode a UTF-8 string to standard base64. Use when embedding small text payloads into headers, data URIs or configs. Output: the base64 string. To reverse, use decode_base64; for URL-safe base64url inside JWTs, use decode_jwt.",
+    {"name": "encode_base64", "description": "Encode a UTF-8 string to standard base64. Use when embedding small text payloads into headers, data URIs or configs. Do NOT use for hashing or checksums (use hash_text instead) - base64 is a reversible encoding, not a fingerprint - and not for URL-escaping (use encode_url). Returns: a single line with the base64 string. To reverse, use decode_base64; for base64url inside JWTs, use decode_jwt.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "plain text to encode"}},
          "required": ["text"]}},
-    {"name": "decode_base64", "description": "Decode standard base64 back to text, with strict validation. Use to inspect encoded config values, headers or data blobs. Output: decoded UTF-8 text; binary (non-UTF-8) payloads return a size note plus hex preview. Invalid base64 returns a clear error naming the problem. To encode instead, use encode_base64.",
+    {"name": "decode_base64", "description": "Decode standard base64 back to text, with strict validation. Use to inspect encoded config values, headers or data blobs. Do NOT use for the base64url segments of a JWT (use decode_jwt instead) or for percent-encoded URLs (use decode_url). Returns: the decoded UTF-8 text; binary (non-UTF-8) payloads return a size note plus a hex preview of the first 128 bytes; invalid base64 returns an error naming the problem. To encode instead, use encode_base64.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "base64 string to decode, e.g. aGVsbG8="}},
          "required": ["text"]}},
-    {"name": "encode_url", "description": "Percent-encode a string for safe use inside a URL (query values, path segments) using UTF-8. The 'safe' parameter lists characters left unescaped (default '/'). Use when building URLs programmatically; to reverse, use decode_url. Output: the encoded string.",
+    {"name": "encode_url", "description": "Percent-encode a string for safe use inside a URL (query values, path segments) using UTF-8. The 'safe' parameter lists characters left unescaped (default '/'). Use when building URLs programmatically. Do NOT use for base64-style transport encoding (use encode_base64 instead) or for hashing (use hash_text). Returns: a single line with the percent-encoded string. To reverse, use decode_url.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "text to percent-encode"},
          "safe": {"type": "string", "description": "characters to leave unescaped (default '/')"}},
          "required": ["text"]}},
-    {"name": "decode_url", "description": "Decode a percent-encoded URL string (%20, %2F, ...) back to plain UTF-8 text. Use when reading copied URLs, query strings or logs. Output: decoded text. To encode instead, use encode_url.",
+    {"name": "decode_url", "description": "Decode a percent-encoded URL string (%20, %2F, ...) back to plain UTF-8 text. Use when reading copied URLs, query strings or logs. Do NOT use for base64 data (use decode_base64 instead) - percent-encoding and base64 are different schemes. Returns: a single line with the decoded text. To encode instead, use encode_url.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "percent-encoded string, e.g. hello%20world"}},
          "required": ["text"]}},
-    {"name": "hash_text", "description": "Compute a cryptographic hash (md5, sha1, sha256 or sha512; default sha256) of a text string and return the hex digest. Use for checksums, cache keys or quick fingerprints of strings. To hash a file on disk, use hash_file. Note: md5/sha1 are legacy - fine for checksums, not for security. Output: 'algorithm: hexdigest'.",
+    {"name": "hash_text", "description": "Compute a cryptographic hash (md5, sha1, sha256 or sha512; default sha256) of a text string. Use for checksums, cache keys or quick fingerprints of strings. Do NOT use for hashing files on disk (use hash_file instead) or when you need reversible encoding (use encode_base64). Note: md5/sha1 are legacy - fine for checksums, not for security. Returns: a single line '<algorithm>: <hex digest>'.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "text to hash"},
          "algorithm": {"type": "string", "enum": list(_HASH_ALGORITHMS), "description": "hash algorithm (default sha256)"}},
          "required": ["text"]}},
-    {"name": "hash_file", "description": "Compute a hash (md5, sha1, sha256 or sha512; default sha256) of a file on disk, read in 64 KB chunks so even large files are cheap. Use to verify downloads, detect changes or compare two copies of a file. Output: hex digest plus file path and size; a missing or unreadable file returns a clear error. This is the only tool that touches the filesystem, and it is strictly read-only. For strings, use hash_text.",
+    {"name": "hash_file", "description": "Compute a hash (md5, sha1, sha256 or sha512; default sha256) of a file on disk, read in 64 KB chunks so even large files are cheap. Use to verify downloads, detect changes or compare two copies of a file. Do NOT use for hashing plain strings (use hash_text instead) or for identifying what kind of file it is by name (use lookup_mime). Returns: two lines - '<algorithm>: <hex digest>' and 'file: <path> (<size> bytes)'; a missing or unreadable file returns a clear error. This is the only tool that touches the filesystem, and it is strictly read-only.",
      "inputSchema": {"type": "object", "properties": {
          "path": {"type": "string", "description": "absolute or relative file path"},
          "algorithm": {"type": "string", "enum": list(_HASH_ALGORITHMS), "description": "hash algorithm (default sha256)"}},
          "required": ["path"]}},
-    {"name": "generate_uuid", "description": "Generate random version-4 UUIDs (e.g. 3f2b...-...-4...). 'count' requests 1-50 at once (default 1). Use for IDs in code, test fixtures or database rows. Output: one UUID per line. UUIDs are random, not sequential - not sortable by time.",
+    {"name": "generate_uuid", "description": "Generate random version-4 UUIDs (e.g. 3f2b...-...-4...). 'count' requests 1-50 at once (default 1). Use for IDs in code, test fixtures or database rows. Do NOT use for secrets, tokens or passwords (use generate_password instead) - a UUID is an identifier, not a credential; UUIDs are also random, not sequential, so they are not sortable by time. Returns: one UUID per line (a single line when count is 1).",
      "inputSchema": {"type": "object", "properties": {
          "count": {"type": "number", "description": "how many UUIDs (default 1, max 50)"}}}},
-    {"name": "convert_timestamp", "description": "Convert between unix timestamps and human-readable dates in both directions: pass 'timestamp' (unix seconds) OR 'datetime_string' (ISO 8601 like 2026-12-23T15:30:00) - exactly one is required. 'timezone' (default UTC, accepts 'local' or an offset like +03:00) controls the display zone and the zone assumed for naive datetime strings. Output: unix timestamp, UTC time, the time in the requested zone, ISO 8601 form and the day of week. Invalid input returns a precise parse error.",
+    {"name": "convert_timestamp", "description": "Convert between unix timestamps and human-readable dates in both directions: pass 'timestamp' (unix seconds) OR 'datetime_string' (ISO 8601 like 2026-12-23T15:30:00) - exactly one is required, passing both is an error. 'timezone' (default UTC, accepts 'local' or an offset like +03:00) controls the display zone and the zone assumed for naive datetime strings. Use for log analysis, API timestamps and scheduling. Do NOT use for cron schedule expressions (use parse_cron instead) or for time claims inside a JWT (decode_jwt already renders exp/iat/nbf as dates). Returns: a multi-line block with 'Unix timestamp:', 'UTC:', the time in the requested zone (only when not UTC), 'ISO 8601:' and 'Day of week:'; invalid input returns a precise parse error.",
      "inputSchema": {"type": "object", "properties": {
          "timestamp": {"type": "number", "description": "unix seconds since epoch (optional)"},
          "datetime_string": {"type": "string", "description": "ISO 8601 datetime, e.g. 2026-12-23T15:30:00 (optional)"},
          "timezone": {"type": "string", "description": "display zone: 'UTC' (default), 'local' or offset like +03:00"}}}},
-    {"name": "decode_jwt", "description": "Decode a JSON Web Token WITHOUT verifying its signature: splits the three dot-separated parts and pretty-prints the header and payload JSON, then highlights the exp/iat/nbf time claims as readable UTC dates with a clear EXPIRED flag when exp is in the past. Use to debug auth issues or inspect what a token claims; never use this to trust a token - signature verification requires the issuer's key and is intentionally out of scope. Malformed tokens (wrong part count, bad base64url) return a clear error.",
+    {"name": "decode_jwt", "description": "Decode a JSON Web Token WITHOUT verifying its signature: splits the three dot-separated parts and pretty-prints the header and payload JSON, then highlights the exp/iat/nbf time claims as readable UTC dates with a clear EXPIRED flag when exp is in the past. Use to debug auth issues or inspect what a token claims. Do NOT use to trust or validate a token - signature verification requires the issuer's key and is intentionally out of scope; for plain base64 data outside a JWT, use decode_base64 instead. Returns: a multi-line block with 'Header:' and 'Payload:' pretty-printed JSON sections, an optional 'Time claims:' list, and a closing note that the signature is NOT verified; malformed tokens (wrong part count, bad base64url) return a clear error.",
      "inputSchema": {"type": "object", "properties": {
          "token": {"type": "string", "description": "the JWT, three base64url parts joined by dots"}},
          "required": ["token"]}},
-    {"name": "test_regex", "description": "Test a Python-flavoured regular expression against a string and list every match with its text, start-end position, numbered capture groups and named groups. 'flags' accepts any combination of i (ignore case), m (multiline ^$), s (dot matches newline), x (verbose pattern). Use to debug patterns before pasting them into code. Output: numbered match list, or a 'no matches' note; an invalid pattern returns the exact compilation error.",
+    {"name": "test_regex", "description": "Test a Python-flavoured regular expression against a string and list every match with its text, start-end position, numbered capture groups and named groups. 'flags' accepts any combination of i (ignore case), m (multiline ^$), s (dot matches newline), x (verbose pattern). Use to debug patterns before pasting them into code. Do NOT use for validating JSON structure (use format_json instead) or for comparing two texts line by line (use diff_text). Returns: a numbered match list ('#1: <match> at <start>-<end>' plus group lines), or a 'no matches' note with the input length; an invalid pattern returns the exact compilation error.",
      "inputSchema": {"type": "object", "properties": {
          "pattern": {"type": "string", "description": "regex pattern, e.g. (\\w+)@(\\w+\\.com)"},
          "test_string": {"type": "string", "description": "text to search in"},
          "flags": {"type": "string", "description": "any of i, m, s, x combined, e.g. 'im' (default none)"}},
          "required": ["pattern", "test_string"]}},
-    {"name": "diff_text", "description": "Produce a unified diff between two texts (git-style @@ hunks with +/-/context lines). 'context_lines' sets unchanged lines around each change (default 3); 'name_a'/'name_b' label the two sides in the diff header (default a/b). Use to compare config versions, log snippets or two drafts. Output: the unified diff, or an 'identical' note when there are no differences.",
+    {"name": "diff_text", "description": "Produce a unified diff between two texts (git-style @@ hunks with +/-/context lines). 'context_lines' sets unchanged lines around each change (default 3, clamped to 0-100); 'name_a'/'name_b' label the two sides in the diff header (default a/b). Use to compare config versions, log snippets or two drafts. Do NOT use for finding patterns inside a single text (use test_regex instead) or for validating JSON before comparing (format both sides with format_json first). Returns: the unified diff text with '---'/'+++' header and '@@' hunks, or the note 'inputs are identical - no differences' when there is nothing to show.",
      "inputSchema": {"type": "object", "properties": {
          "text_a": {"type": "string", "description": "original text"},
          "text_b": {"type": "string", "description": "changed text"},
@@ -672,35 +672,35 @@ TOOLS = [
          "name_a": {"type": "string", "description": "label for the original side (default 'a')"},
          "name_b": {"type": "string", "description": "label for the changed side (default 'b')"}},
          "required": ["text_a", "text_b"]}},
-    {"name": "convert_color", "description": "Convert a color between hex, RGB and HSL in any direction: input accepts #ff8800 (or #f80), rgb(255,136,0) or hsl(32,100%,50%); output is always all three formats. Use when moving colors between CSS, design tools and terminal output. Invalid formats or out-of-range values return a clear error with the accepted forms.",
+    {"name": "convert_color", "description": "Convert a color between hex, RGB and HSL in any direction: input accepts #ff8800 (or #f80), rgb(255,136,0) or hsl(32,100%,50%). Use when moving colors between CSS, design tools and terminal output. Do NOT use for plain number base conversion (use convert_base instead) or for anything that is not a color. Returns: exactly three lines 'hex: #rrggbb', 'rgb: rgb(r, g, b)' and 'hsl: hsl(h, s%, l%)'; invalid formats or out-of-range values return a clear error listing the accepted forms.",
      "inputSchema": {"type": "object", "properties": {
          "color": {"type": "string", "description": "color as #ff8800 / #f80 / rgb(255,136,0) / hsl(32,100%,50%)"}},
          "required": ["color"]}},
-    {"name": "parse_cron", "description": "Explain a standard 5-field cron expression (minute hour day-of-month month day-of-week) in plain language. Supports *, lists (1,15), ranges (9-18), steps (*/15), month/day names (jan, mon) and day-of-week 0-7. Use to verify what a crontab line actually does before deploying it. Output: per-field breakdown plus a one-line summary; invalid fields return an error naming the field and the problem.",
+    {"name": "parse_cron", "description": "Explain a standard 5-field cron expression (minute hour day-of-month month day-of-week) in plain language. Supports *, lists (1,15), ranges (9-18), steps (*/15), month/day names (jan, mon) and day-of-week 0-7 (both 0 and 7 are Sunday). Use to verify what a crontab line actually does before deploying it. Do NOT use for converting concrete dates or times (use convert_timestamp instead) or for 6/7-field expressions with seconds or year - those are not supported. Returns: a per-field breakdown ('minute', 'hour', 'day of month', 'month', 'day of week') plus a one-line 'Runs:' summary; invalid fields return an error naming the field and the problem.",
      "inputSchema": {"type": "object", "properties": {
          "expression": {"type": "string", "description": "5-field cron expression, e.g. */15 9-18 * * 1-5"}},
          "required": ["expression"]}},
-    {"name": "generate_password", "description": "Generate a cryptographically secure random password using the OS CSPRNG (Python secrets module). 'length' is 4-128 (default 16); 'use_upper', 'use_digits' and 'use_symbols' (all default true) shape the alphabet, lowercase letters are always included. Output: the password plus its length, alphabet size and estimated entropy in bits. Use for new accounts, API secrets placeholders or test credentials.",
+    {"name": "generate_password", "description": "Generate a cryptographically secure random password using the OS CSPRNG (Python secrets module). 'length' is 4-128 (default 16); 'use_upper', 'use_digits' and 'use_symbols' (all default true) shape the alphabet, lowercase letters are always included. Use for new accounts, API secret placeholders or test credentials. Do NOT use for stable identifiers (use generate_uuid instead) or for deriving keys or hashes from an existing secret - this generates fresh randomness only. Returns: two lines - the password itself, then 'length <N>, alphabet <M> chars, ~<E> bits of entropy'.",
      "inputSchema": {"type": "object", "properties": {
          "length": {"type": "number", "description": "password length 4-128 (default 16)"},
          "use_upper": {"type": "boolean", "description": "include A-Z (default true)"},
          "use_digits": {"type": "boolean", "description": "include 0-9 (default true)"},
          "use_symbols": {"type": "boolean", "description": "include !@#$%^&*()-_=+[]{};:,.<>?/ (default true)"}}}},
-    {"name": "convert_base", "description": "Convert an integer between binary, octal, decimal and hexadecimal. 'value' is the number as a string (prefixes like 0x/0b/0o are accepted), 'from_base' and 'to_base' are 2, 8, 10 or 16 (defaults 10 and 16). Use for bit masks, permission values (chmod 755) and address math. Output: the converted number with the matching 0b/0o/0x prefix; a value that doesn't fit 'from_base' returns a clear error.",
+    {"name": "convert_base", "description": "Convert an integer between binary, octal, decimal and hexadecimal. 'value' is the number as a string (prefixes like 0x/0b/0o are accepted), 'from_base' and 'to_base' are 2, 8, 10 or 16 (defaults 10 and 16). Use for bit masks, permission values (chmod 755) and address math. Do NOT use for color values (use convert_color instead), for floating-point numbers or for anything that is not an integer. Returns: a single line '<value> (base <from>) = <converted> (base <to>)' with the matching 0b/0o/0x prefix; a value that does not fit 'from_base' returns a clear error.",
      "inputSchema": {"type": "object", "properties": {
          "value": {"type": "string", "description": "number to convert, e.g. 255 or 0xFF"},
          "from_base": {"type": "number", "description": "source base 2/8/10/16 (default 10)"},
          "to_base": {"type": "number", "description": "target base 2/8/10/16 (default 16)"}},
          "required": ["value"]}},
-    {"name": "convert_case", "description": "Convert text between programming naming styles: camelCase, PascalCase, snake_case, kebab-case or SCREAMING_SNAKE ('to' parameter). Input words are detected automatically across spaces, underscores, hyphens and existing camelCase. Use when renaming identifiers across languages or matching a codebase convention. Output: the converted string; an unknown 'to' value lists the valid options.",
+    {"name": "convert_case", "description": "Convert text between programming naming styles: camelCase, PascalCase, snake_case, kebab-case or SCREAMING_SNAKE ('to' parameter). Input words are detected automatically across spaces, underscores, hyphens and existing camelCase. Use when renaming identifiers across languages or matching a codebase convention. Do NOT use for upper/lower-casing whole sentences, transliteration or prose formatting - this is for code identifiers only. Returns: a single line with the converted string; an unknown 'to' value returns an error listing the valid options.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "text to convert, e.g. 'hello world example'"},
          "to": {"type": "string", "enum": list(_CASE_TARGETS), "description": "target naming style"}},
          "required": ["text", "to"]}},
-    {"name": "lookup_mime", "description": "Look up the MIME type for a file extension, or the file extensions for a MIME type, using the system mimetypes database. Pass exactly one of 'extension' (e.g. .pdf -> application/pdf) or 'mime_type' (e.g. application/pdf -> .pdf, plus alternatives like .pdf). Use when setting Content-Type headers or validating uploads. Unknown entries return a 'no known' note instead of an error.",
+    {"name": "lookup_mime", "description": "Look up the MIME type for a file extension, or the file extensions for a MIME type, using the system mimetypes database. Exactly one of 'extension' or 'mime_type' is required - passing both is an error, passing neither is an error. Use when setting Content-Type headers or validating uploads. Do NOT use for detecting a file's actual content (this maps names only; use hash_file to compare or fingerprint files) or for any base64/URL decoding. Returns: extension direction: a single line '<ext> -> <mime type>' (with '(encoding: ...)' appended for compressed types like .gz), or '<ext>: no known MIME type' for an unknown extension - it is NOT guessed as application/octet-stream; mime_type direction: '<mime> -> <primary ext>' plus an optional 'also: <other exts>' line, or '<mime>: no known file extensions'.",
      "inputSchema": {"type": "object", "properties": {
-         "extension": {"type": "string", "description": "file extension, with or without dot (optional)"},
-         "mime_type": {"type": "string", "description": "MIME type, e.g. application/pdf (optional)"}}}},
+         "extension": {"type": "string", "description": "file extension, with or without the leading dot, e.g. '.pdf' or 'pdf'; exactly one of extension / mime_type is required - passing both is an error"},
+         "mime_type": {"type": "string", "description": "MIME type, e.g. 'application/pdf'; exactly one of extension / mime_type is required - passing both is an error"}}}},
 ]
 
 # MCP annotations: помогают клиенту понять безопасность инструментов

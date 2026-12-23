@@ -19,6 +19,8 @@ AI agents constantly juggle small data chores: decode a JWT, check a cron line, 
 
 ## Tools (18)
 
+Each tool description tells the agent exactly what the tool does, when to use it, when NOT to use it (and which sibling tool to pick instead), and the precise shape of the returned text.
+
 | Tool | What it does |
 |---|---|
 | `format_json` | validate + pretty-print JSON (indent, key sorting), error with line/column |
@@ -38,7 +40,7 @@ AI agents constantly juggle small data chores: decode a JWT, check a cron line, 
 | `generate_password` | CSPRNG password with entropy estimate |
 | `convert_base` | integers between binary/octal/decimal/hex |
 | `convert_case` | camelCase / PascalCase / snake_case / kebab-case / SCREAMING_SNAKE |
-| `lookup_mime` | extension <-> MIME type both ways |
+| `lookup_mime` | extension <-> MIME type both ways (exactly one of the two params; unknown extension -> 'no known MIME type') |
 
 ## Install
 
@@ -102,6 +104,8 @@ All 18 tools are **read-only**, **stateless** and **offline**: no network calls,
 
 ## Инструменты (18)
 
+В описании каждого инструмента явно указано: что он делает, когда его использовать, когда НЕ использовать (и какой соседний инструмент выбрать вместо), а также точный формат возвращаемого текста.
+
 | Инструмент | Что делает |
 |---|---|
 | `format_json` | валидация + форматирование JSON, ошибка с позицией |
@@ -118,7 +122,7 @@ All 18 tools are **read-only**, **stateless** and **offline**: no network calls,
 | `generate_password` | криптостойкий пароль с оценкой энтропии |
 | `convert_base` | числа между 2/8/10/16 системами |
 | `convert_case` | camelCase / PascalCase / snake_case / kebab-case / SCREAMING_SNAKE |
-| `lookup_mime` | расширение <-> MIME-тип в обе стороны |
+| `lookup_mime` | расширение <-> MIME-тип в обе стороны (ровно один из двух параметров; неизвестное расширение -> 'no known MIME type') |
 
 ## Установка
 
