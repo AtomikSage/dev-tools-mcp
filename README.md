@@ -20,9 +20,9 @@ Works with Claude Desktop, Cursor, and any MCP-compatible client.
 
 ## Why
 
-AI agents constantly juggle small data chores: decode a JWT, check a cron line, diff two configs, convert a color, hash a string. Normally that means writing a throwaway script or trusting an online tool with your data. This server gives the agent 18 instant, offline, read-only tools that run in milliseconds and never send anything anywhere.
+AI agents constantly juggle small data chores: decode a JWT, check a cron line, diff two configs, convert a color, hash a string. Normally that means writing a throwaway script or trusting an online tool with your data. This server gives the agent 24 instant, offline, read-only tools that run in milliseconds and never send anything anywhere.
 
-## Tools (18)
+## Tools (24)
 
 Each tool description tells the agent exactly what the tool does, when to use it, when NOT to use it (and which sibling tool to pick instead), and the precise shape of the returned text.
 
@@ -46,6 +46,12 @@ Each tool description tells the agent exactly what the tool does, when to use it
 | `convert_base` | integers between binary/octal/decimal/hex |
 | `convert_case` | camelCase / PascalCase / snake_case / kebab-case / SCREAMING_SNAKE |
 | `lookup_mime` | extension <-> MIME type both ways (exactly one of the two params; unknown extension -> 'no known MIME type') |
+| `encode_html` | text -> HTML entities (& < > always, quotes optional) |
+| `decode_html` | HTML entities (named + numeric) -> plain text |
+| `generate_lorem` | lorem ipsum placeholder text: paragraphs / sentences / words, 1-100 |
+| `parse_user_agent` | User-Agent string -> browser + version, OS, device type (desktop/mobile/tablet/bot/cli) |
+| `format_sql` | basic SQL pretty-print: uppercase keywords, line breaks before main clauses (formatter, not a parser) |
+| `validate_yaml` | structural YAML sanity check without a parser: tabs, quote/bracket balance, key shapes |
 
 ## Install
 
@@ -65,7 +71,7 @@ Each tool description tells the agent exactly what the tool does, when to use it
 
 For **Cursor** (`~/.cursor/mcp.json`) the same block goes under `"mcpServers"`.
 
-3. Restart the client. Done - the agent now has 18 developer tools.
+3. Restart the client. Done - the agent now has 24 developer tools.
 
 ## Examples
 
@@ -88,7 +94,7 @@ Ask your agent:
 
 ## Safety
 
-All 18 tools are **read-only**, **stateless** and **offline**: no network calls, no writes, no subprocesses. The only filesystem access is `hash_file`, which opens the target strictly read-only. Every tool is marked with `readOnlyHint: true` in its MCP annotations.
+All 24 tools are **read-only**, **stateless** and **offline**: no network calls, no writes, no subprocesses. The only filesystem access is `hash_file`, which opens the target strictly read-only. Every tool is marked with `readOnlyHint: true` in its MCP annotations.
 
 ## Related projects
 
@@ -105,9 +111,9 @@ All 18 tools are **read-only**, **stateless** and **offline**: no network calls,
 
 ## Зачем
 
-Агентам постоянно нужны мелкие преобразования данных: раскодировать JWT, проверить cron-строку, сравнить два конфига, сконвертировать цвет, захэшировать строку. Обычно для этого пишут одноразовый скрипт или доверяют данные онлайн-сервису. Этот сервер даёт агенту 18 мгновенных офлайн-инструментов, которые ничего никуда не отправляют.
+Агентам постоянно нужны мелкие преобразования данных: раскодировать JWT, проверить cron-строку, сравнить два конфига, сконвертировать цвет, захэшировать строку. Обычно для этого пишут одноразовый скрипт или доверяют данные онлайн-сервису. Этот сервер даёт агенту 24 мгновенных офлайн-инструментов, которые ничего никуда не отправляют.
 
-## Инструменты (18)
+## Инструменты (24)
 
 В описании каждого инструмента явно указано: что он делает, когда его использовать, когда НЕ использовать (и какой соседний инструмент выбрать вместо), а также точный формат возвращаемого текста.
 
@@ -128,12 +134,18 @@ All 18 tools are **read-only**, **stateless** and **offline**: no network calls,
 | `convert_base` | числа между 2/8/10/16 системами |
 | `convert_case` | camelCase / PascalCase / snake_case / kebab-case / SCREAMING_SNAKE |
 | `lookup_mime` | расширение <-> MIME-тип в обе стороны (ровно один из двух параметров; неизвестное расширение -> 'no known MIME type') |
+| `encode_html` | текст -> HTML-сущности (& < > всегда, кавычки опционально) |
+| `decode_html` | HTML-сущности (именованные и числовые) -> обычный текст |
+| `generate_lorem` | lorem ipsum: абзацы / предложения / слова, 1-100 штук |
+| `parse_user_agent` | User-Agent -> браузер с версией, ОС, тип устройства (desktop/mobile/tablet/bot/cli) |
+| `format_sql` | базовое форматирование SQL: верхний регистр ключевых слов, переносы перед клаузами (форматтер, не парсер) |
+| `validate_yaml` | структурная проверка YAML без парсера: табы, баланс кавычек/скобок, форма ключей |
 
 ## Установка
 
 1. Скачайте `dev_tools_mcp.py`
 2. Добавьте в конфиг клиента (пример для Claude Desktop выше в английской части)
-3. Перезапустите клиент - у агента появилось 18 инструментов разработчика
+3. Перезапустите клиент - у агента появилось 24 инструмента разработчика
 
 ## Примеры запросов
 
@@ -153,4 +165,4 @@ All 18 tools are **read-only**, **stateless** and **offline**: no network calls,
 
 ## Безопасность
 
-Все 18 инструментов **read-only**, **stateless** и **офлайн**: без сети, без записи, без подпроцессов. Единственное обращение к диску - `hash_file`, который открывает файл строго на чтение. Каждый инструмент помечен `readOnlyHint: true` в MCP-аннотациях.
+Все 24 инструмента **read-only**, **stateless** и **офлайн**: без сети, без записи, без подпроцессов. Единственное обращение к диску - `hash_file`, который открывает файл строго на чтение. Каждый инструмент помечен `readOnlyHint: true` в MCP-аннотациях.

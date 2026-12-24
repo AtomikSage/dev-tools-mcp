@@ -24,10 +24,12 @@ import binascii
 import colorsys
 import difflib
 import hashlib
+import html
 import json
 import math
 import mimetypes
 import os
+import random
 import re
 import secrets
 import string
@@ -38,7 +40,7 @@ from datetime import datetime, timezone, timedelta
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "dev-tools-mcp"
-SERVER_VERSION = "1.1.0"
+SERVER_VERSION = "1.2.0"
 
 _HASH_ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
 
@@ -609,6 +611,239 @@ def tool_lookup_mime(args):
     return text_result("\n".join(lines))
 
 
+def tool_encode_html(args):
+    text = args.get("text", "")
+    if text == "":
+        return err_result("text is empty")
+    quote = bool(args.get("quote", True))
+    return text_result(html.escape(text, quote=quote))
+
+
+def tool_decode_html(args):
+    text = args.get("text", "")
+    if text == "":
+        return err_result("text is empty")
+    return text_result(html.unescape(text))
+
+
+_LOREM_WORDS = (
+    "lorem ipsum dolor sit amet consectetur adipiscing elit sed do eiusmod "
+    "tempor incididunt ut labore et dolore magna aliqua ut enim ad minim "
+    "veniam quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea "
+    "commodo consequat duis aute irure in reprehenderit voluptate velit esse "
+    "cillum eu fugiat nulla pariatur excepteur sint occaecat cupidatat non "
+    "proident sunt culpa qui officia deserunt mollit anim id est laborum"
+).split()
+
+
+def _lorem_sentence(rng, lo=6, hi=14):
+    words = [rng.choice(_LOREM_WORDS) for _ in range(rng.randint(lo, hi))]
+    s = " ".join(words)
+    return s[0].upper() + s[1:] + "."
+
+
+def tool_generate_lorem(args):
+    unit = (args.get("unit") or "paragraphs").lower()
+    try:
+        count = int(args.get("count", 3))
+    except (TypeError, ValueError):
+        return err_result("count must be a number")
+    if not 1 <= count <= 100:
+        return err_result("count must be between 1 and 100")
+    rng = random.Random()
+    if unit == "words":
+        return text_result(" ".join(rng.choice(_LOREM_WORDS)
+                                    for _ in range(count)))
+    if unit == "sentences":
+        sentences = [_lorem_sentence(rng) for _ in range(count)]
+        sentences[0] = "Lorem ipsum dolor sit amet."
+        return text_result(" ".join(sentences))
+    if unit == "paragraphs":
+        paras = []
+        for i in range(count):
+            sents = [_lorem_sentence(rng) for _ in range(rng.randint(3, 5))]
+            if i == 0:
+                sents[0] = "Lorem ipsum dolor sit amet, consectetur adipiscing elit."
+            paras.append(" ".join(sents))
+        return text_result("\n\n".join(paras))
+    return err_result("unit: paragraphs|sentences|words")
+
+
+_UA_BOTS = (
+    ("googlebot", "Googlebot"), ("bingbot", "Bingbot"),
+    ("duckduckbot", "DuckDuckBot"), ("yandexbot", "YandexBot"),
+    ("baiduspider", "Baiduspider"), ("slurp", "Yahoo Slurp"),
+    ("ahrefsbot", "AhrefsBot"), ("semrushbot", "SemrushBot"),
+)
+_UA_CLI = ("curl", "wget", "python-requests", "postmanruntime", "httpie", "go-http-client")
+_UA_BROWSERS = (
+    (r"edg(?:e|a|ios)?/([\d.]+)", "Microsoft Edge"),
+    (r"(?:opr|opera)/?([\d.]*)", "Opera"),
+    (r"(?:firefox|fxios)/([\d.]+)", "Firefox"),
+    (r"(?:chrome|crios)/([\d.]+)", "Chrome"),
+    (r"version/([\d.]+).*safari", "Safari"),
+    (r"safari/", "Safari"),
+)
+_UA_OS = (
+    (r"windows nt 10\.0", "Windows 10/11"),
+    (r"windows nt 6\.3", "Windows 8.1"),
+    (r"windows nt 6\.2", "Windows 8"),
+    (r"windows nt 6\.1", "Windows 7"),
+    (r"windows", "Windows"),
+    (r"mac os x ([\d_]+)", "macOS"),
+    (r"android ([\d.]+)", "Android"),
+    (r"(?:iphone|ipad|ipod).*os ([\d_]+)", "iOS"),
+    (r"(?:iphone|ipad|ipod)", "iOS"),
+    (r"linux", "Linux"),
+)
+
+
+def tool_parse_user_agent(args):
+    ua = (args.get("user_agent") or "").strip()
+    if not ua:
+        return err_result("user_agent is empty")
+    low = ua.lower()
+    browser, version, device = "unknown", "", "desktop"
+    for token, name in _UA_BOTS:
+        if token in low:
+            browser, device = name, "bot"
+            break
+    if device != "bot":
+        m_cli = re.search(r"(" + "|".join(_UA_CLI) + r")/([\d.]+)", low)
+        if m_cli:
+            browser, version, device = m_cli.group(1), m_cli.group(2), "cli"
+    if browser == "unknown":
+        for pattern, name in _UA_BROWSERS:
+            m = re.search(pattern, low)
+            if m:
+                browser = name
+                version = m.group(1) or ""
+                break
+    os_name, os_ver = "unknown", ""
+    for pattern, name in _UA_OS:
+        m = re.search(pattern, low)
+        if m:
+            os_name = name
+            if m.lastindex:
+                os_ver = m.group(1).replace("_", ".")
+            break
+    if device == "desktop":
+        if "ipad" in low or ("android" in low and "mobile" not in low):
+            device = "tablet"
+        elif "mobile" in low or "iphone" in low or "android" in low:
+            device = "mobile"
+    ver_s = f" {version}" if version else ""
+    os_s = f"{os_name} {os_ver}".strip()
+    lines = [f"Browser: {browser}{ver_s}",
+             f"OS: {os_s}",
+             f"Device: {device}",
+             f"UA: {ua[:200]}"]
+    if browser == "unknown" or os_name == "unknown":
+        lines.append("(note: unrecognized parts are reported as 'unknown' - "
+                     "UA strings are easily spoofed or exotic)")
+    return text_result("\n".join(lines))
+
+
+_SQL_KEYWORDS = (
+    "select|from|where|and|or|not|null|in|is|like|between|as|on|join|inner|"
+    "left|right|full|outer|cross|group|by|order|having|limit|offset|insert|"
+    "into|values|update|set|delete|create|table|alter|drop|distinct|union|"
+    "all|case|when|then|else|end|asc|desc|exists|count|sum|avg|min|max"
+)
+_SQL_CLAUSE_HEADS = (
+    r"group\s+by|order\s+by|insert\s+into|delete\s+from|"
+    r"left\s+outer\s+join|right\s+outer\s+join|full\s+outer\s+join|"
+    r"left\s+join|right\s+join|inner\s+join|full\s+join|cross\s+join|"
+    r"select|from|where|having|limit|offset|values|set|union|join"
+)
+
+
+def tool_format_sql(args):
+    sql = (args.get("sql") or "").strip()
+    if not sql:
+        return err_result("sql is empty")
+    strings = []
+
+    def _stash(m):
+        strings.append(m.group(0))
+        return "\x00%d\x00" % (len(strings) - 1)
+
+    work = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", _stash, sql)
+    work = re.sub(r"\s+", " ", work).strip()
+    work = re.sub(r"\b(?:" + _SQL_KEYWORDS + r")\b",
+                  lambda m: m.group(0).upper(), work, flags=re.I)
+    work = re.sub(r"\s+(" + _SQL_CLAUSE_HEADS + r")\b", r"\n\1", work,
+                  flags=re.I)
+    work = re.sub(r"\s+(AND|OR)\b", r"\n  \1", work)
+    work = re.sub("\x00(\\d+)\x00",
+                  lambda m: strings[int(m.group(1))], work)
+    return text_result(work.strip())
+
+
+def tool_validate_yaml(args):
+    text = args.get("text", "")
+    if not text.strip():
+        return err_result("text is empty")
+    problems = []
+    flow_stack = []
+    block_indent = None  # inside a | or > block scalar body
+    for n, line in enumerate(text.splitlines(), 1):
+        lead = line[:len(line) - len(line.lstrip())]
+        indent = len(line) - len(line.lstrip(" "))
+        if "\t" in lead:
+            problems.append(f"line {n}: tab in indentation (YAML requires spaces)")
+        s = line.strip()
+        if block_indent is not None:
+            if not s or indent > block_indent:
+                continue  # block scalar content is free text
+            block_indent = None
+        if not s or s.startswith("#"):
+            continue
+        if re.match(r"^-\s", s) or s in ("---", "...") or s[0] in "!&*":
+            continue
+        in_s = in_d = False
+        for ch in s:
+            if ch == "'" and not in_d:
+                in_s = not in_s
+            elif ch == '"' and not in_s:
+                in_d = not in_d
+        if in_s or in_d:
+            problems.append(f"line {n}: unbalanced quote")
+        noq = re.sub(r"'[^']*'|\"[^\"]*\"", "", s)
+        for ch in noq:
+            if ch in "[{":
+                flow_stack.append((ch, n))
+            elif ch in "]}":
+                if not flow_stack:
+                    problems.append(f"line {n}: '{ch}' without opening bracket")
+                else:
+                    op, _ = flow_stack.pop()
+                    if "[{".index(op) != "]}".index(ch):
+                        problems.append(f"line {n}: mismatched '{ch}'")
+        if re.search(r":\s*[|>][+\-\d]*\s*(#.*)?$", s):
+            block_indent = indent
+            continue
+        if ":" not in noq:
+            problems.append(f"line {n}: suspicious line without ':' "
+                            f"(not a list item/comment/scalar marker): {s[:60]}")
+        else:
+            key = s.split(":", 1)[0]
+            if not key.strip():
+                problems.append(f"line {n}: empty key before ':'")
+            elif key != key.rstrip():
+                problems.append(f"line {n}: trailing space in key '{key.strip()}'")
+    for op, n in flow_stack:
+        problems.append(f"line {n}: '{op}' never closed")
+    if problems:
+        return text_result(
+            f"Found {len(problems)} problem(s) "
+            f"[basic structural check, not a full YAML parse]:\n"
+            + "\n".join(problems[:50]))
+    return text_result(
+        "OK: no structural problems found [basic structural check: tabs, "
+        "quote/bracket balance, key shapes - not a full YAML parse]")
+
+
 # --------------------------------------------------------------------------- #
 #  tools schema
 # --------------------------------------------------------------------------- #
@@ -701,6 +936,31 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "extension": {"type": "string", "description": "file extension, with or without the leading dot, e.g. '.pdf' or 'pdf'; exactly one of extension / mime_type is required - passing both is an error"},
          "mime_type": {"type": "string", "description": "MIME type, e.g. 'application/pdf'; exactly one of extension / mime_type is required - passing both is an error"}}}},
+    {"name": "encode_html", "description": "Escape text into HTML entities: & < > always, plus double and single quotes when quote=true (default). Use when injecting user text into HTML pages or attributes to prevent breakage or XSS. Do NOT use for URL percent-encoding (use encode_url) or for the reverse operation (use decode_html). Returns: the escaped string on a single line; empty input returns an error.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "text to escape, e.g. <b>Tom & Jerry</b>"},
+         "quote": {"type": "boolean", "description": "also escape quotes (default true)"}},
+         "required": ["text"]}},
+    {"name": "decode_html", "description": "Convert HTML entities back to plain text: named references (&amp;, &lt;, &nbsp;, ...) and numeric ones (&#65;, &#x41;). Use when reading scraped HTML or API payloads that arrive entity-escaped. Do NOT use for URL percent-decoding (use decode_url) or for stripping HTML tags - this resolves entities only. Returns: the decoded text; unknown or malformed entities are left as-is (html.unescape behaviour) rather than producing an error.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "entity-escaped text, e.g. &lt;b&gt;Tom &amp; Jerry&lt;/b&gt;"}},
+         "required": ["text"]}},
+    {"name": "generate_lorem", "description": "Generate lorem ipsum placeholder text from the classic word pool. 'unit' chooses paragraphs (default, 3-5 sentences each), sentences or words; 'count' sets how many (1-100, default 3). Use when mocking layouts, filling CMS drafts or testing text rendering. Do NOT use for security tokens or unique IDs (use generate_password / generate_uuid) - this is pseudo-random filler, not trustworthy randomness. Returns: paragraphs separated by blank lines (the first starts with 'Lorem ipsum dolor sit amet'); a single line for sentences/words units.",
+     "inputSchema": {"type": "object", "properties": {
+         "unit": {"type": "string", "enum": ["paragraphs", "sentences", "words"], "description": "what to generate (default paragraphs)"},
+         "count": {"type": "number", "description": "how many units, 1-100 (default 3)"}}}},
+    {"name": "parse_user_agent", "description": "Break down a User-Agent string into browser with version, operating system and device type (desktop / mobile / tablet / bot / cli) using common UA token patterns. Use when triaging access logs or analytics entries. Do NOT use for authoritative client detection - UA strings are trivially spoofed, and exotic agents come back as 'unknown'. Returns: Browser, OS and Device lines plus the inspected UA (truncated at 200 chars); unrecognized parts are reported as 'unknown' with a note rather than guessed.",
+     "inputSchema": {"type": "object", "properties": {
+         "user_agent": {"type": "string", "description": "raw User-Agent header value"}},
+         "required": ["user_agent"]}},
+    {"name": "format_sql", "description": "Basic SQL pretty-printing: uppercases keywords, normalizes whitespace and breaks lines before main clauses (SELECT, FROM, WHERE, GROUP BY, JOINs, indented AND/OR, ...). Use to make a minified query readable before reviewing it. Do NOT use to validate SQL - this is a formatter, not a parser: dialect-specific syntax passes through untouched and string literals are preserved verbatim. Returns: the reformatted query text; empty input returns an error.",
+     "inputSchema": {"type": "object", "properties": {
+         "sql": {"type": "string", "description": "SQL query in any formatting, e.g. select id,name from users where id=1 and name='x'"}},
+         "required": ["sql"]}},
+    {"name": "validate_yaml", "description": "Conservative structural sanity check for YAML text without a full parser: tab indentation, unbalanced quotes, unbalanced flow brackets [ ] { }, empty keys and suspicious mapping lines without ':'. Use to catch common hand-edit mistakes before feeding the file to a real parser. Do NOT use as authoritative validation - semantics, anchors, tags and multi-document issues are out of scope; block scalar bodies (| and >) are skipped, not checked. Returns: an 'OK' line when clean, otherwise a numbered list of problems with line numbers (max 50).",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "YAML text to check"}},
+         "required": ["text"]}},
 ]
 
 # MCP annotations: помогают клиенту понять безопасность инструментов
@@ -723,6 +983,12 @@ _ANNOTATIONS = {
     "convert_base": {"readOnlyHint": True, "destructiveHint": False},
     "convert_case": {"readOnlyHint": True, "destructiveHint": False},
     "lookup_mime": {"readOnlyHint": True, "destructiveHint": False},
+    "encode_html": {"readOnlyHint": True, "destructiveHint": False},
+    "decode_html": {"readOnlyHint": True, "destructiveHint": False},
+    "generate_lorem": {"readOnlyHint": True, "destructiveHint": False},
+    "parse_user_agent": {"readOnlyHint": True, "destructiveHint": False},
+    "format_sql": {"readOnlyHint": True, "destructiveHint": False},
+    "validate_yaml": {"readOnlyHint": True, "destructiveHint": False},
 }
 
 for _tool in TOOLS:
@@ -748,6 +1014,12 @@ HANDLERS = {
     "convert_base": tool_convert_base,
     "convert_case": tool_convert_case,
     "lookup_mime": tool_lookup_mime,
+    "encode_html": tool_encode_html,
+    "decode_html": tool_decode_html,
+    "generate_lorem": tool_generate_lorem,
+    "parse_user_agent": tool_parse_user_agent,
+    "format_sql": tool_format_sql,
+    "validate_yaml": tool_validate_yaml,
 }
 
 
