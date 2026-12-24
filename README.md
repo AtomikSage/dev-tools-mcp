@@ -1,5 +1,7 @@
 # dev-tools-mcp
 
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-atomiksage-dev-tools-mcp-37e320c4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-atomiksage-dev-tools-mcp-37e320c4)
+
 [![dev-tools-mcp MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp/badges/card.svg?v=1.1.0)](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp)
 
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/atomiksage/dev-tools-mcp)
