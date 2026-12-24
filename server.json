@@ -3,7 +3,7 @@
   "name": "io.github.AtomikSage/dev-tools-mcp",
   "title": "dev-tools-mcp",
   "description": "Developer toolbox: JSON, base64, URL, hashes, UUID, JWT, regex, diff, color, cron.",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "repository": {
     "url": "https://github.com/AtomikSage/dev-tools-mcp",
     "source": "github"
