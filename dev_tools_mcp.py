@@ -2,8 +2,9 @@
 """
 dev-tools-mcp — MCP server giving AI agents an instant developer toolbox.
 JSON formatting, base64/URL codecs, hashes, UUIDs, timestamps, JWT decoding,
-regex testing, diffs, color/case/base conversion, cron parsing, passwords
-and MIME lookup — via JSON-RPC 2.0 over stdio (protocol 2024-11-05).
+regex testing, diffs, color/case/base conversion, cron parsing, passwords,
+MIME lookup, HTML entities, lorem text, UA parsing, SQL formatting, YAML check,
+URL parsing and structural JSON diff — via JSON-RPC 2.0 over stdio (protocol 2024-11-05).
 Single file, standard library only. No dependencies.
 
 All tools are read-only, stateless pure functions (no network, no writes).
@@ -40,7 +41,7 @@ from datetime import datetime, timezone, timedelta
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "dev-tools-mcp"
-SERVER_VERSION = "1.2.0"
+SERVER_VERSION = "1.3.0"
 
 _HASH_ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
 
@@ -844,6 +845,92 @@ def tool_validate_yaml(args):
         "quote/bracket balance, key shapes - not a full YAML parse]")
 
 
+def tool_parse_url(args):
+    url = (args.get("url") or "").strip()
+    if not url:
+        return err_result(
+            "'url' is required, e.g. https://user@example.com:8080/p?q=1#frag")
+    assumed = False
+    if "://" not in url:
+        url = "https://" + url
+        assumed = True
+    try:
+        p = urllib.parse.urlsplit(url)
+        port = p.port  # raises ValueError on a garbage port
+    except ValueError as e:
+        return err_result(f"cannot parse URL: {e}")
+    lines = [f"scheme: {p.scheme}"]
+    if p.username:
+        lines.append(f"username: {p.username}")
+    if p.password:
+        lines.append(f"password: {p.password}")
+    lines.append(f"host: {p.hostname or '(none)'}")
+    if port:
+        lines.append(f"port: {port}")
+    lines.append(f"path: {p.path or '/'}")
+    pairs = urllib.parse.parse_qsl(p.query, keep_blank_values=True)
+    if pairs:
+        lines.append(f"query parameters ({len(pairs)}):")
+        for k, v in pairs:
+            lines.append(f"  {k} = {v}")
+    elif p.query:
+        lines.append(f"query: {p.query}")
+    if p.fragment:
+        lines.append(f"fragment: {p.fragment}")
+    if assumed:
+        lines.append("(no scheme given - assumed https://)")
+    return text_result("\n".join(lines))
+
+
+def _jshort(value):
+    s = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    return s if len(s) <= 80 else s[:77] + "..."
+
+
+def _json_diff(a, b, path, out, limit):
+    if len(out) >= limit:
+        return
+    here = path or "<root>"
+    if isinstance(a, dict) and isinstance(b, dict):
+        for k in b:
+            if k not in a:
+                out.append(f"+ {here}.{k}: {_jshort(b[k])}")
+        for k in a:
+            if k not in b:
+                out.append(f"- {here}.{k}: {_jshort(a[k])}")
+            else:
+                _json_diff(a[k], b[k], f"{here}.{k}", out, limit)
+    elif isinstance(a, list) and isinstance(b, list):
+        if len(a) != len(b):
+            out.append(f"~ {here}: array length {len(a)} -> {len(b)}")
+        for i in range(min(len(a), len(b))):
+            _json_diff(a[i], b[i], f"{here}[{i}]", out, limit)
+    elif type(a) is not type(b) or a != b:
+        out.append(f"~ {here}: {_jshort(a)} -> {_jshort(b)}")
+
+
+def tool_json_diff(args):
+    a_text = args.get("json_a", "")
+    b_text = args.get("json_b", "")
+    if not a_text.strip() or not b_text.strip():
+        return err_result("both 'json_a' and 'json_b' are required")
+    try:
+        a = json.loads(a_text)
+    except json.JSONDecodeError as e:
+        return err_result(f"json_a is invalid at line {e.lineno}: {e.msg}")
+    try:
+        b = json.loads(b_text)
+    except json.JSONDecodeError as e:
+        return err_result(f"json_b is invalid at line {e.lineno}: {e.msg}")
+    out = []
+    _json_diff(a, b, "", out, 100)
+    if not out:
+        return text_result("documents are identical - no differences")
+    header = (f"{len(out)} difference(s)"
+              + (" (truncated at 100)" if len(out) >= 100 else ""))
+    return text_result(header + ":\n" + "\n".join(out))
+
+
 # --------------------------------------------------------------------------- #
 #  tools schema
 # --------------------------------------------------------------------------- #
@@ -961,6 +1048,15 @@ TOOLS = [
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string", "description": "YAML text to check"}},
          "required": ["text"]}},
+    {"name": "parse_url", "description": "Break a URL into its parts: scheme, username/password (when present), host, port, path, every query parameter as a key = value line, and the fragment. A missing scheme is assumed to be https and flagged as such. Use when debugging callbacks, redirects or hand-built links. Do NOT use for percent-decoding individual values (use decode_url on them after parsing) or for validating that the host actually exists - this is string-level parsing only, no network. Returns: one line per component plus a per-parameter breakdown; an unparseable URL returns a clear error.",
+     "inputSchema": {"type": "object", "properties": {
+         "url": {"type": "string", "description": "URL to parse, e.g. https://user@example.com:8080/path?a=1&b=2#top"}},
+         "required": ["url"]}},
+    {"name": "json_diff", "description": "Structural diff of two JSON documents: recursively reports added keys (+), removed keys (-) and changed values (~ old -> new), descending into nested objects and arrays; array length changes are noted. Booleans and numbers are compared strictly (true is not 1). Use to compare two API responses, config versions or before/after states. Do NOT use for plain text comparison (use diff_text instead) or to validate JSON syntax alone (use format_json). Returns: a header with the difference count plus one line per difference (max 100, flagged when truncated), or the note 'documents are identical - no differences'; invalid JSON on either side returns an error naming the side and line.",
+     "inputSchema": {"type": "object", "properties": {
+         "json_a": {"type": "string", "description": "first JSON document"},
+         "json_b": {"type": "string", "description": "second JSON document"}},
+         "required": ["json_a", "json_b"]}},
 ]
 
 # MCP annotations: помогают клиенту понять безопасность инструментов
@@ -989,6 +1085,8 @@ _ANNOTATIONS = {
     "parse_user_agent": {"readOnlyHint": True, "destructiveHint": False},
     "format_sql": {"readOnlyHint": True, "destructiveHint": False},
     "validate_yaml": {"readOnlyHint": True, "destructiveHint": False},
+    "parse_url": {"readOnlyHint": True, "destructiveHint": False},
+    "json_diff": {"readOnlyHint": True, "destructiveHint": False},
 }
 
 for _tool in TOOLS:
@@ -1020,6 +1118,8 @@ HANDLERS = {
     "parse_user_agent": tool_parse_user_agent,
     "format_sql": tool_format_sql,
     "validate_yaml": tool_validate_yaml,
+    "parse_url": tool_parse_url,
+    "json_diff": tool_json_diff,
 }
 
 
