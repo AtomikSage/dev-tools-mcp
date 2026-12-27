@@ -4,7 +4,8 @@ dev-tools-mcp — MCP server giving AI agents an instant developer toolbox.
 JSON formatting, base64/URL codecs, hashes, UUIDs, timestamps, JWT decoding,
 regex testing, diffs, color/case/base conversion, cron parsing, passwords,
 MIME lookup, HTML entities, lorem text, UA parsing, SQL formatting, YAML check,
-URL parsing and structural JSON diff — via JSON-RPC 2.0 over stdio (protocol 2024-11-05).
+URL parsing, structural JSON diff, WCAG color contrast and text statistics —
+via JSON-RPC 2.0 over stdio (protocol 2024-11-05).
 Single file, standard library only. No dependencies.
 
 All tools are read-only, stateless pure functions (no network, no writes).
@@ -41,7 +42,7 @@ from datetime import datetime, timezone, timedelta
 
 PROTOCOL_VERSION = "2024-11-05"
 SERVER_NAME = "dev-tools-mcp"
-SERVER_VERSION = "1.3.0"
+SERVER_VERSION = "1.4.0"
 
 _HASH_ALGORITHMS = ("md5", "sha1", "sha256", "sha512")
 
@@ -931,6 +932,73 @@ def tool_json_diff(args):
     return text_result(header + ":\n" + "\n".join(out))
 
 
+def _rel_luminance(r, g, b):
+    """WCAG relative luminance of an sRGB color (0..1)."""
+    def lin(c):
+        c = c / 255.0
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+
+
+def tool_color_contrast(args):
+    fg_text = (args.get("foreground") or "").strip()
+    bg_text = (args.get("background") or "").strip()
+    if not fg_text or not bg_text:
+        return err_result(
+            "both 'foreground' and 'background' are required, "
+            "e.g. #ffffff on #1a1a2e")
+    try:
+        fg = _parse_color(fg_text)
+    except ValueError as e:
+        return err_result(f"foreground: {e}")
+    try:
+        bg = _parse_color(bg_text)
+    except ValueError as e:
+        return err_result(f"background: {e}")
+    l_fg = _rel_luminance(*fg)
+    l_bg = _rel_luminance(*bg)
+    hi, lo = max(l_fg, l_bg), min(l_fg, l_bg)
+    ratio = (hi + 0.05) / (lo + 0.05)
+
+    def mark(ok):
+        return "PASS" if ok else "fail"
+
+    lines = [
+        f"contrast ratio: {ratio:.2f}:1",
+        f"AA  normal text (>= 4.5:1): {mark(ratio >= 4.5)}",
+        f"AA  large text / UI components (>= 3:1): {mark(ratio >= 3.0)}",
+        f"AAA normal text (>= 7:1): {mark(ratio >= 7.0)}",
+        f"AAA large text (>= 4.5:1): {mark(ratio >= 4.5)}",
+    ]
+    return text_result("\n".join(lines))
+
+
+def tool_text_stats(args):
+    text = args.get("text", "")
+    if not text.strip():
+        return err_result("text is empty")
+    chars = len(text)
+    chars_ns = len(re.sub(r"\s", "", text))
+    words = re.findall(r"\S+", text)
+    n_words = len(words)
+    sentences = [s for s in re.split(r"[.!?]+(?:\s|$)", text) if s.strip()]
+    paragraphs = [p for p in re.split(r"\n\s*\n", text) if p.strip()]
+    stripped = [w.strip(".,;:!?()[]\"'«»-") for w in words]
+    avg_word = sum(len(w) for w in stripped) / n_words
+    minutes = n_words / 200.0
+    reading = (f"{int(minutes)} min" if minutes >= 1
+               else f"{max(1, round(minutes * 60))} sec")
+    lines = [
+        f"characters: {chars} (without spaces: {chars_ns})",
+        f"words: {n_words}",
+        f"sentences: {len(sentences)}",
+        f"paragraphs: {len(paragraphs)}",
+        f"average word length: {avg_word:.1f} chars",
+        f"reading time (~200 wpm): {reading}",
+    ]
+    return text_result("\n".join(lines))
+
+
 # --------------------------------------------------------------------------- #
 #  tools schema
 # --------------------------------------------------------------------------- #
@@ -1057,6 +1125,15 @@ TOOLS = [
          "json_a": {"type": "string", "description": "first JSON document"},
          "json_b": {"type": "string", "description": "second JSON document"}},
          "required": ["json_a", "json_b"]}},
+    {"name": "color_contrast", "description": "Compute the WCAG contrast ratio between two colors (foreground/background) in any accepted format (#ff8800, #f80, rgb(...), hsl(...)) and report PASS/fail for AA normal text (4.5:1), AA large text and UI components (3:1), AAA normal (7:1) and AAA large (4.5:1). Use when checking readability of text/background pairs, theming or accessibility audits. Do NOT use for converting between color formats (use convert_color) - this tool only measures contrast. Returns: the ratio as 'X.XX:1' plus four verdict lines; an unrecognized color returns an error naming the side and the accepted formats.",
+     "inputSchema": {"type": "object", "properties": {
+         "foreground": {"type": "string", "description": "text color, e.g. #ffffff"},
+         "background": {"type": "string", "description": "background color, e.g. #1a1a2e"}},
+         "required": ["foreground", "background"]}},
+    {"name": "text_stats", "description": "Count characters (with and without spaces), words, sentences, paragraphs, average word length and estimated reading time at ~200 wpm for a piece of text. Sentence and paragraph detection is a heuristic (splits on .!? followed by whitespace, and on blank lines). Use for length checks, blog-post estimates or readability ballparks. Do NOT use for diffing two texts (use diff_text) or for linguistic analysis beyond counting. Returns: six lines - characters, words, sentences, paragraphs, average word length, reading time; empty input returns an error.",
+     "inputSchema": {"type": "object", "properties": {
+         "text": {"type": "string", "description": "text to analyze"}},
+         "required": ["text"]}},
 ]
 
 # MCP annotations: помогают клиенту понять безопасность инструментов
@@ -1087,6 +1164,8 @@ _ANNOTATIONS = {
     "validate_yaml": {"readOnlyHint": True, "destructiveHint": False},
     "parse_url": {"readOnlyHint": True, "destructiveHint": False},
     "json_diff": {"readOnlyHint": True, "destructiveHint": False},
+    "color_contrast": {"readOnlyHint": True, "destructiveHint": False},
+    "text_stats": {"readOnlyHint": True, "destructiveHint": False},
 }
 
 for _tool in TOOLS:
@@ -1120,6 +1199,8 @@ HANDLERS = {
     "validate_yaml": tool_validate_yaml,
     "parse_url": tool_parse_url,
     "json_diff": tool_json_diff,
+    "color_contrast": tool_color_contrast,
+    "text_stats": tool_text_stats,
 }
 
 

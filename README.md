@@ -2,7 +2,7 @@
 
 [![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-atomiksage-dev-tools-mcp-37e320c4/badge.svg)](https://www.tensorblock.co/mcp/servers/github-atomiksage-dev-tools-mcp-37e320c4)
 
-[![dev-tools-mcp MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp/badges/card.svg?v=1.3.0)](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp)
+[![dev-tools-mcp MCP server - quality and maintenance score on Glama](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp/badges/card.svg?v=1.4.0)](https://glama.ai/mcp/servers/AtomikSage/dev-tools-mcp)
 
 [![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/atomiksage/dev-tools-mcp)
 
@@ -19,9 +19,9 @@ Works with Claude Desktop, Cursor, and any MCP-compatible client.
 
 ## Why
 
-AI agents constantly juggle small data chores: decode a JWT, check a cron line, diff two configs, convert a color, hash a string. Normally that means writing a throwaway script or trusting an online tool with your data. This server gives the agent 26 instant, offline, read-only tools that run in milliseconds and never send anything anywhere.
+AI agents constantly juggle small data chores: decode a JWT, check a cron line, diff two configs, convert a color, hash a string. Normally that means writing a throwaway script or trusting an online tool with your data. This server gives the agent 28 instant, offline, read-only tools that run in milliseconds and never send anything anywhere.
 
-## Tools (26)
+## Tools (28)
 
 Each tool description tells the agent exactly what the tool does, when to use it, when NOT to use it (and which sibling tool to pick instead), and the precise shape of the returned text.
 
@@ -53,6 +53,8 @@ Each tool description tells the agent exactly what the tool does, when to use it
 | `validate_yaml` | structural YAML sanity check without a parser: tabs, quote/bracket balance, key shapes |
 | `parse_url` | break a URL into scheme / credentials / host / port / path / per-parameter query / fragment |
 | `json_diff` | structural diff of two JSON documents: added / removed / changed keys with paths, strict types |
+| `color_contrast` | WCAG contrast ratio of a foreground/background pair with AA/AAA verdicts (any color format) |
+| `text_stats` | characters, words, sentences, paragraphs, average word length, reading time ~200 wpm |
 
 ## Install
 
@@ -72,7 +74,7 @@ Each tool description tells the agent exactly what the tool does, when to use it
 
 For **Cursor** (`~/.cursor/mcp.json`) the same block goes under `"mcpServers"`.
 
-3. Restart the client. Done - the agent now has 26 developer tools.
+3. Restart the client. Done - the agent now has 28 developer tools.
 
 ## Examples
 
@@ -95,12 +97,12 @@ Ask your agent:
 
 ## Safety
 
-All 26 tools are **read-only**, **stateless** and **offline**: no network calls, no writes, no subprocesses. The only filesystem access is `hash_file`, which opens the target strictly read-only. Every tool is marked with `readOnlyHint: true` in its MCP annotations.
+All 28 tools are **read-only**, **stateless** and **offline**: no network calls, no writes, no subprocesses. The only filesystem access is `hash_file`, which opens the target strictly read-only. Every tool is marked with `readOnlyHint: true` in its MCP annotations.
 
 ## Related projects
 
-- [net-admin-mcp](https://github.com/AtomikSage/net-admin-mcp) - sister MCP server for network diagnostics: ping, port scans, DNS, speed test, SSL, traceroute, WHOIS (32 tools).
-- [win-admin-mcp](https://github.com/AtomikSage/win-admin-mcp) - MCP server for Windows system administration: services, startup apps, hosts file, processes and full PowerShell (26 tools).
+- [net-admin-mcp](https://github.com/AtomikSage/net-admin-mcp) - sister MCP server for network diagnostics: ping, port scans, DNS, speed test, SSL, traceroute, WHOIS (34 tools).
+- [win-admin-mcp](https://github.com/AtomikSage/win-admin-mcp) - MCP server for Windows system administration: services, startup apps, hosts file, processes and full PowerShell (28 tools).
 
 ---
 
@@ -112,9 +114,9 @@ All 26 tools are **read-only**, **stateless** and **offline**: no network calls,
 
 ## Зачем
 
-Агентам постоянно нужны мелкие преобразования данных: раскодировать JWT, проверить cron-строку, сравнить два конфига, сконвертировать цвет, захэшировать строку. Обычно для этого пишут одноразовый скрипт или доверяют данные онлайн-сервису. Этот сервер даёт агенту 26 мгновенных офлайн-инструментов, которые ничего никуда не отправляют.
+Агентам постоянно нужны мелкие преобразования данных: раскодировать JWT, проверить cron-строку, сравнить два конфига, сконвертировать цвет, захэшировать строку. Обычно для этого пишут одноразовый скрипт или доверяют данные онлайн-сервису. Этот сервер даёт агенту 28 мгновенных офлайн-инструментов, которые ничего никуда не отправляют.
 
-## Инструменты (26)
+## Инструменты (28)
 
 В описании каждого инструмента явно указано: что он делает, когда его использовать, когда НЕ использовать (и какой соседний инструмент выбрать вместо), а также точный формат возвращаемого текста.
 
@@ -143,12 +145,14 @@ All 26 tools are **read-only**, **stateless** and **offline**: no network calls,
 | `validate_yaml` | структурная проверка YAML без парсера: табы, баланс кавычек/скобок, форма ключей |
 | `parse_url` | разбор URL: схема / креды / хост / порт / путь / query по параметрам / фрагмент |
 | `json_diff` | структурный diff двух JSON: добавленные / удалённые / изменённые ключи с путями, строгие типы |
+| `color_contrast` | WCAG-контраст пары текст/фон с вердиктами AA/AAA (любой формат цвета) |
+| `text_stats` | символы, слова, предложения, абзацы, средняя длина слова, время чтения ~200 слов/мин |
 
 ## Установка
 
 1. Скачайте `dev_tools_mcp.py`
 2. Добавьте в конфиг клиента (пример для Claude Desktop выше в английской части)
-3. Перезапустите клиент - у агента появилось 26 инструментов разработчика
+3. Перезапустите клиент - у агента появилось 28 инструментов разработчика
 
 ## Примеры запросов
 
